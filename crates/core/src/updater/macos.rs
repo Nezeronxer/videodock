@@ -17,8 +17,8 @@ use std::{
 
 const STAGE_PREFIX: &str = ".videodock-update-";
 const ACK_ENV: &str = "VIDEODOCK_UPDATE_STAGE";
-// Leaf certificate of the published VideoDock Intel and Apple Silicon bundles.
-const SIGNATURE_REQUIREMENT: &str = r#"=identifier "com.nezeronxer.videodock" and certificate leaf = H"3ffd8c9fcb44cd392aa2e22f98db38e1b4256a3c""#;
+// Legacy bundles and native QA use the original pinned leaf.
+const LEGACY_SIGNATURE_REQUIREMENT: &str = r#"=identifier "com.nezeronxer.videodock" and certificate leaf = H"3ffd8c9fcb44cd392aa2e22f98db38e1b4256a3c""#;
 const PROFILE_FILES: [&str; 4] = [
     "state.sqlite",
     "state.sqlite-wal",
@@ -79,10 +79,25 @@ fn plist(app: &Path, key: &str) -> Result<String> {
     .into())
 }
 fn verify_bundle(app: &Path, expected: &str) -> Result<()> {
+    let requirement = match option_env!("VIDEODOCK_MACOS_TEAM_ID").filter(|team| !team.is_empty()) {
+        None => LEGACY_SIGNATURE_REQUIREMENT.to_owned(),
+        Some(team) => {
+            ensure!(
+                team.len() == 10
+                    && team
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+                "Неверный идентификатор команды Apple"
+            );
+            format!(
+                r#"=identifier "com.nezeronxer.videodock" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "{team}""#
+            )
+        }
+    };
     output(
         Command::new("/usr/bin/codesign")
             .args(["--verify", "--deep", "--strict", "-R"])
-            .arg(SIGNATURE_REQUIREMENT)
+            .arg(requirement)
             .arg(app),
     )
     .context("Не совпала подпись VideoDock или сертификат издателя")?;

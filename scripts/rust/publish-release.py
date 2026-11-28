@@ -11,6 +11,15 @@ import tempfile
 import time
 import tomllib
 
+MACOS_RELEASE_STEPS = [
+    'Verify native macOS interface and real Engine in English and Russian',
+    'Import Developer ID Application identity',
+    'Build and verify application bundle',
+    'Notarize and verify macOS release ZIP',
+    'Verify native macOS automatic update and rollback',
+    'Upload verified macOS release ZIP',
+]
+
 
 def require(condition, message):
     if not condition:
@@ -39,13 +48,21 @@ def nonruntime(path):
 
 def producer_sources_match(paths, kind):
     return all(nonruntime(path) or (kind != 'macos' and path in {
-        'scripts/rust/repair-macos-frameworks.py', 'crates/core/src/updater/macos.rs'})
+        'scripts/rust/repair-macos-frameworks.py', 'scripts/rust/import-macos-signing.py',
+        'scripts/rust/package-macos-release.py', 'crates/core/src/updater/macos.rs'})
                for path in paths)
 
 
 def succeeded(job, names):
     return all(len(matches := [step for step in job['steps'] if step['name'] == name]) == 1
                and matches[0]['conclusion'] == 'success' for name in names)
+
+
+def require_macos_release_steps(jobs):
+    for arch in ('x64', 'arm64'):
+        matches = [job for job in jobs if job['name'].startswith(f'macos ({arch},')]
+        require(len(matches) == 1 and succeeded(matches[0], MACOS_RELEASE_STEPS),
+                'macOS ' + arch + ' notarized release gates did not pass')
 
 
 def tag_commit(reference, loader):
@@ -194,12 +211,10 @@ def validate_producer(repo, number, source, kind):
         require(any(job['name'] == 'windows' and succeeded(job, needed) for job in jobs),
                 'Windows package gates did not pass')
     else:
-        needed = ['Verify native macOS interface and real Engine in English and Russian',
-                  'Build and verify application bundle',
-                  'Verify native macOS automatic update and rollback']
-        for arch in ['x64', 'arm64']:
-            require(any(job['name'].startswith('macos (') and '(' + arch + ',' in job['name']
-                        and succeeded(job, needed) for job in jobs), 'macOS ' + arch + ' gates did not pass')
+        require(run['event'] == 'workflow_dispatch'
+                and run['actor']['login'].lower() == repo.split('/')[0].lower(),
+                'macOS release must be built by the repository owner')
+        require_macos_release_steps(jobs)
     return result
 
 
@@ -213,7 +228,18 @@ def collect(repo, run, artifact, directory, expected):
             'Unexpected package contents: ' + artifact)
     require(all(path.parent == destination and 0 < path.stat().st_size < 2 * 1024**3 for path in files),
             'Unexpected package layout or size: ' + artifact)
+    if artifact.startswith('VideoDock-macos-release-'):
+        verify_macos_archive(next(iter(expected)), destination)
     return {path.name: path for path in files if path.name != 'SHA256SUMS'}
+
+
+def verify_macos_archive(name, directory):
+    sums = directory / 'SHA256SUMS'
+    require(sums.is_file() and 0 < sums.stat().st_size < 256, 'Missing macOS verification checksum')
+    with (directory / name).open('rb') as file:
+        digest = hashlib.file_digest(file, 'sha256').hexdigest()
+    require(sums.read_text() == f'{digest}  {name}\n',
+            'macOS release ZIP differs from the Gatekeeper-verified archive')
 
 
 def main():
@@ -278,8 +304,8 @@ def main():
                  f'VideoDock-{version}-windows-x64-Setup.exe': f'VideoDock-{version}-windows-x64-Setup.exe'}),
             (linux, 'VideoDock-linux-arch-x86_64', {'VideoDock-linux-arch-x86_64.tar.gz': f'VideoDock-{version}-linux-arch-x86_64.tar.gz'}),
             (linux, 'VideoDock-linux-flatpak-x86_64', {f'VideoDock-{version}-linux-x86_64.flatpak': f'VideoDock-{version}-linux-x86_64.flatpak'}),
-            (macos, 'VideoDock-macos-x64', {'VideoDock-macos-x64.zip': f'VideoDock-{version}-macos-x64.zip'}),
-            (macos, 'VideoDock-macos-arm64', {'VideoDock-macos-arm64.zip': f'VideoDock-{version}-macos-arm64.zip'}),
+            (macos, 'VideoDock-macos-release-x64', {'VideoDock-macos-x64.zip': f'VideoDock-{version}-macos-x64.zip'}),
+            (macos, 'VideoDock-macos-release-arm64', {'VideoDock-macos-arm64.zip': f'VideoDock-{version}-macos-arm64.zip'}),
         ]
         output = directory / 'release'
         output.mkdir()

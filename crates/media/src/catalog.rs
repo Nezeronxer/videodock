@@ -177,6 +177,7 @@ impl Catalog {
         }
         let text = body(response).await?;
         if domain(host, "tiktok.com") {
+            let mut media = parse_tiktok(&final_url, &text)?;
             let cookie = if auth.cookie_header.is_empty() {
                 tiktok_cookie
             } else {
@@ -188,7 +189,6 @@ impl Catalog {
                     "tiktok.com",
                 )
             };
-            let mut media = parse_tiktok(&final_url, &text)?;
             if let Some(cookie) = cookie {
                 for stream in &mut media.formats {
                     if Url::parse(&stream.url).ok().is_some_and(|target| {
@@ -2168,8 +2168,31 @@ fn parse_naver(origin: &Url, data: &Value) -> Result<Media> {
 fn parse_tiktok(origin: &Url, html: &str) -> Result<Media> {
     let wanted = capture(origin.path(), r"/video/([0-9]+)");
     let hydration = script_json(html, "__UNIVERSAL_DATA_FOR_REHYDRATION__");
-    let legacy = script_json(html, "SIGI_STATE");
-    let item=hydration.as_ref().and_then(|root|root.pointer("/__DEFAULT_SCOPE__/webapp.video-detail/itemInfo/itemStruct")).filter(|item|item.is_object()).cloned().or_else(||legacy.as_ref().and_then(|root|root["ItemModule"].as_object()).and_then(|items|wanted.as_ref().and_then(|id|items.get(id)).or_else(||if items.len()==1{items.values().next()}else{None})).cloned()).ok_or_else(||anyhow!("TikTok: публичный video-detail отсутствует; может требоваться вход или проверка браузера"))?;
+    let detail = hydration
+        .as_ref()
+        .and_then(|root| root.pointer("/__DEFAULT_SCOPE__/webapp.video-detail"));
+    if let Some(detail) = detail
+        && uint(&detail["statusCode"]) == Some(10204)
+        && text(detail, "statusMsg")
+            .split(',')
+            .any(|reason| reason.trim() == "ru_cross_border_block")
+    {
+        bail!("TikTok ограничил просмотр этого видео в регионе вашего подключения")
+    }
+    let item = detail
+        .and_then(|detail| detail.pointer("/itemInfo/itemStruct"))
+        .filter(|item| item.is_object())
+        .cloned()
+        .or_else(|| {
+            let legacy = script_json(html, "SIGI_STATE")?;
+            let items = legacy["ItemModule"].as_object()?;
+            wanted
+                .as_ref()
+                .and_then(|id| items.get(id))
+                .or_else(|| (items.len() == 1).then(|| items.values().next()).flatten())
+                .cloned()
+        })
+        .ok_or_else(|| anyhow!("TikTok не предоставил данные об этом видео"))?;
     if let Some(wanted) = wanted {
         ensure!(text(&item, "id") == wanted, "TikTok вернул другое видео");
     }
@@ -3238,6 +3261,37 @@ mod tests {
         assert!(!signed.query_pairs().any(|(key, _)| key.starts_with("amp;")));
         assert!(parse_tiktok(&origin("www.tiktok.com"), "<title>Login</title>").is_err());
     }
+    #[test]
+    fn tiktok_region_block_is_not_reported_as_a_login_problem() {
+        let origin = Url::parse(
+            "https://www.tiktok.com/@kaito.tsukiyama/video/7712781929002634502?is_from_webapp=1&sender_device=pc",
+        )
+        .unwrap();
+        let payload = json!({"__DEFAULT_SCOPE__": {"webapp.video-detail": {
+            "statusCode": 10204,
+            "statusMsg": "ru_cross_border_block,ru_watch_video",
+        }}});
+        let page = format!("<script id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\">{payload}</script>");
+        assert_eq!(
+            parse_tiktok(&origin, &page).err().unwrap().to_string(),
+            "TikTok ограничил просмотр этого видео в регионе вашего подключения"
+        );
+    }
+
+    #[test]
+    fn tiktok_other_missing_video_is_not_reported_as_a_region_block() {
+        let payload = json!({"__DEFAULT_SCOPE__": {"webapp.video-detail": {
+            "statusCode": 10204,
+            "statusMsg": "item not found",
+        }}});
+        let page = format!("<script id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\">{payload}</script>");
+        let error = parse_tiktok(&origin("www.tiktok.com"), &page)
+            .err()
+            .unwrap()
+            .to_string();
+        assert_eq!(error, "TikTok не предоставил данные об этом видео");
+    }
+
     #[test]
     fn tiktok_dash_video_selects_separate_audio() {
         let item = json!({"id":"123456789","video":{

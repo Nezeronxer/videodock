@@ -1,7 +1,7 @@
 """Exercise the production macOS helper and signed GUI in isolated application copies.
 
 Usage: python3 scripts/rust/check-macos-update.py /path/to/VideoDock.app [report-dir]
-Requires the existing VideoDock Self-Signed CI identity, not a new certificate.
+Use the same signing identity as the source bundle.
 """
 import hashlib
 import json
@@ -178,7 +178,9 @@ def main():
         info = plistlib.loads(plist_path.read_bytes())
         info['CFBundleShortVersionString'] = info['CFBundleVersion'] = '999.0.0'
         plist_path.write_bytes(plistlib.dumps(info))
-        run(['/usr/bin/codesign', '--force', '--sign', 'VideoDock Self-Signed', new],
+        identity = os.environ.get('VIDEODOCK_MACOS_DEVELOPER_IDENTITY')
+        signing = ['--timestamp', '--options', 'runtime'] if identity else []
+        run(['/usr/bin/codesign', '--force', '--sign', identity or 'VideoDock Self-Signed', *signing, new],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         good_zip = root / 'signed-update.zip'
         archive(new, good_zip)

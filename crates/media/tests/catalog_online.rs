@@ -143,3 +143,30 @@ sample!(
     "TikTok",
     "https://www.tiktok.com/@tiktok/video/7106594312292453675"
 );
+
+#[tokio::test]
+#[ignore = "checks live TikTok metadata on the current network route"]
+async fn tiktok_reported_region_restriction() {
+    let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
+    let result = Catalog::new(proxy.as_deref())
+        .unwrap()
+        .inspect(
+            "https://www.tiktok.com/@kaito.tsukiyama/video/7712781929002634502?is_from_webapp=1&sender_device=pc",
+            &Auth::default(),
+        )
+        .await;
+    match result {
+        Ok(media) => {
+            assert_eq!(media.id, "7712781929002634502");
+            assert!(!media.formats.is_empty());
+            println!("TikTok: video formats available on this route");
+        }
+        Err(error) => {
+            assert_eq!(
+                error.to_string(),
+                "TikTok ограничил просмотр этого видео в регионе вашего подключения"
+            );
+            println!("TikTok: region restriction recognized on this route");
+        }
+    }
+}

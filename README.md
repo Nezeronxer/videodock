@@ -2,7 +2,7 @@
 
 Открытый аналог 4K Video Downloader+ на Rust и Qt/QML для Linux, macOS и Windows. Проект в разработке: полное соответствие оригиналу ещё не достигнуто. Состояние и оставшаяся работа - в [TASK.md](TASK.md) и [матрице соответствия](docs/feature-matrix.md).
 
-Пакеты 0.2.0 для Windows x64, macOS Intel/Apple Silicon и Linux x86_64 - в [выпуске](https://github.com/Nezeronxer/videodock/releases/tag/v0.2.0). Результаты нативных тестов, проверки готовых файлов и ограничения перечислены в [отчёте всех ОС](docs/cross-platform-audit-2026-11-07.md).
+Пакеты для Windows x64, macOS Intel/Apple Silicon и Linux x86_64 доступны в [последнем опубликованном выпуске](https://github.com/Nezeronxer/videodock/releases/latest). Результаты нативных тестов, проверки готовых файлов и ограничения перечислены в [отчёте всех ОС](docs/cross-platform-audit-2026-11-07.md).
 
 Публичные YouTube и Shorts на IP текущего CI запросили подтверждение доступа; это не успешная загрузка. Ранее полные samples на 19 секунд и 10 минут 35 секунд прошли Rust pipeline и декодирование на других маршрутах: [проверка YouTube](docs/youtube-delivery-2026-11-04.md). Доступность для любого IP или аккаунта не гарантируется.
 
@@ -33,7 +33,7 @@ cargo test -p videodock-core --test engine_online -- --ignored
 
 Скрипты сборки и установки находятся в `scripts/rust/` и требуют установленных зависимостей. Готовые пользовательские пакеты доступны в выпуске 0.2.0; Rust и инструменты сборки для них не нужны.
 
-На Windows доступны установщик текущего пользователя и архив с Qt/FFmpeg/MSVC runtime. Установщик создаёт ярлык; профили и скачанные файлы сохраняются отдельно. Он не имеет доверенной Authenticode-подписи. Mac-архивы содержат Qt/FFmpeg и собственную подпись, без Apple Developer ID/notarization. Linux Flatpak использует KDE runtime и рабочий desktop portal; отдельный Arch-архив требует системных Qt/FFmpeg и не является универсальной переносимой сборкой. Точные границы текущих CI и живой проверки Mac - в [отчёте 07.11](docs/cross-platform-audit-2026-11-07.md); предыдущая ручная Windows 10/11 проверка относится к [ранней сборке](docs/windows-qa-2026-11-05.md).
+На Windows доступны установщик текущего пользователя и архив с Qt/FFmpeg/MSVC runtime. Установщик создаёт ярлык; профили и скачанные файлы сохраняются отдельно. Он не имеет доверенной Authenticode-подписи. Mac-архивы содержат Qt/FFmpeg. Выпуск 0.2.4 самоподписан; новые публичные Mac-архивы должны пройти [подпись Developer ID и нотарификацию Apple](docs/macos-distribution.md). Linux Flatpak использует KDE runtime и рабочий desktop portal; отдельный Arch-архив требует системных Qt/FFmpeg и не является универсальной переносимой сборкой. Точные границы текущих CI и живой проверки Mac - в [отчёте 07.11](docs/cross-platform-audit-2026-11-07.md); предыдущая ручная Windows 10/11 проверка относится к [ранней сборке](docs/windows-qa-2026-11-05.md).
 
 ## Данные и безопасность
 
