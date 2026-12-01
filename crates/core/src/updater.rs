@@ -345,6 +345,33 @@ pub fn verify_file(path: &Path, update: &Update) -> Result<()> {
 pub(crate) fn cached(directory: &Path, value: &Value) -> Option<Update> {
     cached_for(directory, value, Target::current())
 }
+#[cfg(unix)]
+pub(super) fn quarantine_archive(profile: &Path, hash: &str) -> Result<()> {
+    use std::{fs, os::unix::fs::{MetadataExt, PermissionsExt}};
+    ensure!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "Неверная сумма пакета");
+    let updates = profile.join("updates");
+    fs::create_dir_all(&updates)?;
+    let info = fs::symlink_metadata(&updates)?;
+    ensure!(
+        info.is_dir() && !info.file_type().is_symlink()
+            && info.uid() == unsafe { libc::geteuid() } && updates.canonicalize()? == updates,
+        "Небезопасный каталог обновлений"
+    );
+    fs::set_permissions(&updates, fs::Permissions::from_mode(0o700))?;
+    let path = updates.join(format!("rejected-{hash}"));
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let marker = tempfile::NamedTempFile::new_in(&updates)?;
+            marker.as_file().sync_all()?;
+            marker.persist_noclobber(path).map_err(|error| error.error)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    fs::File::open(&updates)?.sync_all()?;
+    fs::File::open(profile)?.sync_all()?;
+    Ok(())
+}
 pub(crate) fn rejected(directory: &Path, update: &Update) -> Result<bool> {
     ensure!(
         update.sha256.len() == 64 && update.sha256.bytes().all(|b| b.is_ascii_hexdigit()),

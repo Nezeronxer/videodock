@@ -3,6 +3,8 @@ set -eu
 # Run under xvfb-run, with binaries from two different builds.
 old_binary=$(realpath "${1:?previous binary required}")
 new_binary=$(realpath "${2:?candidate binary required}")
+scripts=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+old_helper=$(realpath "$(dirname "$old_binary")/videodock-recover")
 version=${3:?candidate version required}
 mode=${4:-success}
 case "$mode" in success|rollback) ;; *) echo "Invalid mode" >&2; exit 1;; esac
@@ -11,12 +13,15 @@ dir=$(mktemp -d /tmp/videodock-linux-update.XXXXXX)
 home="$dir/home"
 profile="$dir/profile"
 install="$home/.local/lib/videodock"
-mkdir -p "$install" "$profile/updates" "$dir/package/VideoDock-linux-arch-x86_64/bin"
-chmod 700 "$home" "$profile" "$profile/updates" "$install"
-install -m755 "$old_binary" "$install/videodock"
-install -m755 "$new_binary" "$dir/package/VideoDock-linux-arch-x86_64/bin/videodock"
+mkdir -p "$home" "$profile/updates" "$dir/package"
+chmod 700 "$home" "$profile" "$profile/updates"
+export HOME="$home" VIDEODOCK_DATA_DIR="$profile"
+export XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$home/.cache"
+sh "$scripts/package-linux.sh" "$old_binary" "$old_helper" "$dir/initial.tar.gz"
+tar -xzf "$dir/initial.tar.gz" -C "$dir/package"
+sh "$dir/package/VideoDock-linux-arch-x86_64/install.sh" --prebuilt
 old_hash=$(sha256sum "$install/videodock" | cut -d' ' -f1)
-new_hash=$(sha256sum "$dir/package/VideoDock-linux-arch-x86_64/bin/videodock" | cut -d' ' -f1)
+new_hash=$(sha256sum "$new_binary" | cut -d' ' -f1)
 [ "$old_hash" != "$new_hash" ] || { echo "Different builds required" >&2; exit 1; }
 archive="$profile/updates/VideoDock-$version-linux-arch-x86_64.tar.gz"
 if [ -n "${VIDEODOCK_UPDATE_ARCHIVE:-}" ]; then
@@ -24,7 +29,9 @@ if [ -n "${VIDEODOCK_UPDATE_ARCHIVE:-}" ]; then
   archive_hash=$(tar -xOzf "$archive" VideoDock-linux-arch-x86_64/bin/videodock | sha256sum | cut -d' ' -f1)
   [ "$archive_hash" = "$new_hash" ] || { echo "Archive differs from candidate binary" >&2; exit 1; }
 else
-  tar -czf "$archive" -C "$dir/package" VideoDock-linux-arch-x86_64
+  new_helper="$(dirname "$new_binary")/videodock-recover"
+  if [ "$mode" = rollback ]; then new_helper="$old_helper"; fi
+  sh "$scripts/package-linux.sh" "$new_binary" "$new_helper" "$archive"
 fi
 digest=$(sha256sum "$archive" | cut -d' ' -f1)
 bytes=$(stat -c '%s' "$archive")
@@ -34,7 +41,6 @@ state=$(jq -cn --arg sha "$digest" --argjson bytes "$bytes" --arg path "$dir/out
     "update":{"status":"ready","version":$version,"url":("https://github.com/Nezeronxer/videodock/releases/download/v"+$version+"/VideoDock-"+$version+"-linux-arch-x86_64.tar.gz"),"sha256":$sha,"bytes":$bytes},
     "jobs":[{"id":"update-history-fixture","kind":"video","title":"Saved history","state":"complete","path":($path+"/saved.mp4")}]}')
 sqlite3 "$profile/state.sqlite" "CREATE TABLE state (id INTEGER PRIMARY KEY, value TEXT NOT NULL); INSERT INTO state VALUES (1, '$state');"
-export HOME="$home" VIDEODOCK_DATA_DIR="$profile"
 export QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu
 openbox >"$dir/window-manager.log" 2>&1 &
 wm=$!
@@ -67,7 +73,7 @@ wait "$old"
 old=
 i=0
 if [ "$mode" = rollback ]; then
-  while [ ! -f "$profile/updates/rejected-$digest" ]; do
+  while [ ! -f "$profile/updates/rejected-$digest" ] || [ -z "$(find "$install/.." -maxdepth 1 -name '.videodock-restored.*' -type d -print -quit)" ]; do
     i=$((i+1))
     [ "$i" -lt 400 ] || { cat "$profile"/updates/*.log; exit 1; }
     sleep 0.1
@@ -84,8 +90,8 @@ if [ "$mode" = rollback ]; then
   done
 else
 while :; do
-  stage=$(find "$install" -maxdepth 1 -type d -name ".videodock-update-*" -print -quit)
-  [ -z "$stage" ] || [ ! -f "$stage/ready" ] || break
+  stage=$(find "$install/.." -maxdepth 1 -type d -name ".videodock-backup.*" -print -quit)
+  [ -z "$stage" ] || [ ! -f "$stage/committed" ] || break
   i=$((i+1))
   [ "$i" -lt 400 ] || { cat "$profile"/updates/*.log; exit 1; }
   sleep 0.1
@@ -93,7 +99,7 @@ done
 newpid=$(cat "$stage/ready")
 sleep 3
 kill -0 "$newpid"
-[ "$before" = "$(stat -c %i "$stage/previous")" ]
+[ "$before" = "$(stat -c %i "$stage/videodock/videodock")" ]
 [ "$before" != "$(stat -c %i "$executable")" ]
 [ "$new_hash" = "$(sha256sum "$executable" | cut -d' ' -f1)" ]
 fi

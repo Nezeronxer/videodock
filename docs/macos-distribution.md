@@ -5,6 +5,13 @@ Version 0.2.5 uses the same project certificate as 0.2.4. Dispatch `macos` or
 certificate and starts the extracted app before recording its checksum.
 First-launch instructions are in [the release notes](releases/0.2.5.md).
 
+Before replacing an installed app, VideoDock prepares a signed recovery copy and a
+profile snapshot alongside it. A temporary per-user LaunchAgent opens that copy at
+the next login if the update was interrupted. A normal app launch also checks for
+an unfinished transaction. A successful update or rollback removes the agent.
+If the profile changed after the snapshot, recovery preserves both bundles, the
+live profile and the snapshot for inspection.
+
 For a Developer ID release, run `Native build verification` with
 `platform=macos-release` as the repository owner for public Intel and Apple
 Silicon packages.

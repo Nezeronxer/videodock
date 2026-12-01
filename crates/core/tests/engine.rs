@@ -62,7 +62,7 @@ fn cached_update_survives_startup_and_failed_network_check() {
     assert_eq!(reopened.snapshot()["update"], update);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 #[test]
 fn automatic_updates_can_be_disabled_enabled_and_survive_restart() {
     let data = TempDir::new().unwrap();
@@ -83,9 +83,11 @@ fn automatic_updates_can_be_disabled_enabled_and_survive_restart() {
     assert_eq!(reopened.snapshot()["settings"]["autoUpdate"], true);
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+// The Unix test executable is neither an installed Arch launcher nor a signed Mac app.
+// Packaged update capability is exercised by the native GUI handoff fixtures.
+#[cfg(not(windows))]
 #[test]
-fn automatic_installation_is_disabled_on_unsupported_platforms() {
+fn automatic_installation_is_disabled_for_an_unmanaged_executable() {
     let data = TempDir::new().unwrap();
     let engine = Engine::new(data.path().to_owned()).unwrap();
     assert_eq!(engine.snapshot()["settings"]["autoUpdate"], false);

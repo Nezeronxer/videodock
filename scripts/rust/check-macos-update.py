@@ -100,7 +100,7 @@ def update_for(path):
             'sha256': digest, 'bytes': path.stat().st_size}
 
 
-def fixture(package, archive_path, destination, report, *, rollback=False, reject=False, migrated=False):
+def fixture(package, archive_path, destination, report, *, rollback=False, reject=False, migrated=False, interrupted=False):
     destination.mkdir()
     current = destination / 'VideoDock.app'
     run(['/usr/bin/ditto', package, current], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -129,6 +129,9 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
         environment.pop('QT_QPA_PLATFORM', None)
     if reject:
         environment['VIDEODOCK_FIXTURE_REJECT'] = '1'
+    if interrupted:
+        environment['VIDEODOCK_FIXTURE_HOLD_BEFORE_MIGRATION'] = '1'
+    loaded_job = None
     log = report / (destination.name + '.log')
     try:
         with log.open('wb') as output:
@@ -138,6 +141,26 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
         deadline = time.monotonic() + 150
         while time.monotonic() < deadline:
             stages = list(destination.glob('.videodock-update-*'))
+            if interrupted:
+                if not stages or not (stages[0] / 'previous.app').is_dir():
+                    time.sleep(0.2)
+                    continue
+                stage, = stages
+                agent = Path.home() / 'Library/LaunchAgents' / (
+                    'com.nezeronxer.videodock.recover.' + stage.name.removeprefix('.videodock-update-') + '.plist')
+                settings = plistlib.loads(agent.read_bytes())
+                assert settings['RunAtLoad'] and settings['ProgramArguments'] == [
+                    str(stage / 'Recovery.app/Contents/MacOS/VideoDock'), '--recover-macos-update', str(stage)]
+                stop_fixture(destination)
+                domain = f'gui/{os.getuid()}'
+                run(['/bin/launchctl', 'bootstrap', domain, agent])
+                loaded_job = domain + '/' + settings['Label']
+                while not (stage / 'outcome').is_file() or agent.exists():
+                    assert time.monotonic() < deadline, 'Registered recovery job did not finish'
+                    time.sleep(0.2)
+                assert (stage / 'outcome').read_text().endswith(' restored') and version(current) == old_version
+                assert hashlib.sha256((profile / 'state.sqlite').read_bytes()).hexdigest() == before
+                break
             if reject:
                 assert not stages, 'Rejected ZIP left a live handoff'
                 assert version(current) == old_version
@@ -176,6 +199,9 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                     break
             elif not stages and version(current) == '999.0.0':
                 assert processes(destination), 'Updated GUI did not remain alive after acknowledgment'
+                with sqlite3.connect(profile / 'state.sqlite') as db:
+                    state = json.loads(db.execute('SELECT value FROM state WHERE id=1').fetchone()[0])
+                    assert state['capabilities']['auto_update'] is True
                 break
             time.sleep(0.2)
         else:
@@ -184,11 +210,17 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
         run(['/usr/bin/codesign', '--verify', '--deep', '--strict', current],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     finally:
+        if loaded_job:
+            subprocess.run(['/bin/launchctl', 'bootout', loaded_job], capture_output=True)
         stop_fixture(destination)
         for stage in destination.glob('.videodock-update-*'):
             source = stage / 'update.log'
             if source.exists():
                 shutil.copyfile(source, report / (destination.name + '-helper.log'))
+            agent = Path.home() / 'Library/LaunchAgents' / (
+                'com.nezeronxer.videodock.recover.' + stage.name.removeprefix('.videodock-update-') + '.plist')
+            if agent.is_file() and plistlib.loads(agent.read_bytes())['ProgramArguments'][-1] == str(stage):
+                agent.unlink()
         shutil.rmtree(destination)
     print(f'macOS update {destination.name}: passed', flush=True)
 
@@ -227,6 +259,7 @@ def main():
         migration_zip = root / 'migration-update.zip'
         archive(migrated, migration_zip)
         fixture(package, migration_zip, root / 'changed-profile-refusal', report, migrated=True)
+        fixture(package, migration_zip, root / 'interrupted-launch-agent', report, interrupted=True)
         run(['/usr/bin/codesign', '--force', '--sign', '-', new],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         wrong_zip = root / 'wrong-signature.zip'
@@ -240,7 +273,8 @@ def main():
     (report / 'result.json').write_text(json.dumps({'success': True, 'checks': [
         'signed replacement', 'real GUI startup acknowledgment', 'profile and history',
         'existing download', 'browser and secrets preservation', 'startup rollback and unchanged profile files',
-        'changed profile refusal', 'signature rejection', 'traversal rejection']}, indent=2))
+        'changed profile refusal', 'recovery via launchd after helper termination',
+        'signature rejection', 'traversal rejection']}, indent=2))
 
 
 if __name__ == '__main__':

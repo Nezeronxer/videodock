@@ -1,12 +1,15 @@
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 int main(void) {
     const char *profile = getenv("VIDEODOCK_DATA_DIR");
     char path[4096];
     if (!profile)
         return 2;
+    if (getenv("VIDEODOCK_FIXTURE_HOLD_BEFORE_MIGRATION"))
+        for (;;) pause();
     int length = snprintf(path, sizeof(path), "%s/state.sqlite", profile);
     if (length < 0 || length >= (int)sizeof(path))
         return 2;

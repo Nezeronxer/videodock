@@ -57,6 +57,20 @@ fn main() {
         }
         return;
     }
+    #[cfg(target_os = "macos")]
+    {
+        let restore = std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--recover-macos-update"));
+        let stage = restore.then(|| std::env::args_os().nth(2)).flatten().map(std::path::PathBuf::from);
+        if restore && (stage.is_none() || std::env::args_os().len() != 3) { std::process::exit(2); }
+        match videodock_core::updater::macos::recover_on_start(stage.as_deref()) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("Восстановление VideoDock: {error:#}");
+                std::process::exit(1);
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     let _updated_installation = match videodock_core::updater::linux::prepare_update_installation_lease() {
         Ok(lease) => lease,

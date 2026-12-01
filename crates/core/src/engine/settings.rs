@@ -405,7 +405,7 @@ pub(super) fn update(inner: &Inner, values: &Value) -> Result<()> {
     if !crate::updater::automatic_updates_supported()
         && values.get("autoUpdate") == Some(&json!(true))
     {
-        bail!("Автоматическая установка обновлений доступна в Windows и macOS")
+        bail!("Эта установка VideoDock обновляется вручную")
     }
     if values.contains_key("autoStart") {
         crate::platform::set_autostart(settings["autoStart"] == true)?;

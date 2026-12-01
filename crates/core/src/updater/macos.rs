@@ -1,5 +1,6 @@
 //! Signed, same-volume bundle replacement with a startup-confirmed rollback.
 use super::{Update, verify_file};
+mod recovery;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -197,11 +198,12 @@ fn read_handoff(stage: &Path) -> Result<Handoff> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 pub(super) fn automatic_updates_supported() -> bool {
-    // Keep disabled until interrupted bundle transactions have an independent recovery path.
-    false
+    cfg!(target_os = "macos") && bundle().is_ok_and(|app| !app.starts_with("/Volumes")
+        && app.file_name().is_some_and(|name| name != "Recovery.app")
+        && !app.components().any(|part| part.as_os_str() == "AppTranslocation"))
 }
 pub fn install_on_exit(archive: &Path, update: &Update, profile: &Path) -> Result<()> {
-    ensure!(automatic_updates_supported(), "Автоматическая установка macOS временно отключена до проверки восстановления");
+    ensure!(automatic_updates_supported(), "Для обновления нужно установленное приложение macOS");
     stage_and_handoff(&bundle()?, archive, update, profile, std::process::id())
 }
 fn stage_and_handoff(
@@ -441,7 +443,6 @@ pub(super) fn snapshot_digest(root: &Path) -> Result<String> {
     visit(root, root, &mut digest, &mut 0, 0, &mut buffer)?;
     Ok(format!("{:x}", digest.finalize()))
 }
-#[cfg(target_os = "linux")]
 fn sync_snapshot(path: &Path) -> Result<()> {
     let info = fs::symlink_metadata(path)?;
     if info.file_type().is_symlink() {
@@ -776,6 +777,11 @@ fn apply(stage: &Path, handoff: &Handoff) -> Result<()> {
         stage.parent() == current.parent() && !handoff.profile.starts_with(current),
         "Папки установки изменились"
     );
+    let parent = fs::File::open(current.parent().context("Нет каталога приложения")?)?;
+    parent.try_lock().context("Установка занята другим процессом")?;
+    let transaction = fs::File::open(stage)?;
+    transaction.try_lock().context("Обновление ещё выполняется")?;
+    ensure!(recovery::pending(current)?.is_none(), "Сначала необходимо завершить предыдущее обновление");
     // Reauthenticate both bundles after the old process exits and before any rename.
     verify_bundle(current, &plist(current, "CFBundleShortVersionString")?)?;
     let candidate = stage.join("VideoDock.app");
@@ -783,8 +789,13 @@ fn apply(stage: &Path, handoff: &Handoff) -> Result<()> {
     verify_bundle(&candidate, &handoff.update.version)?;
     let profile_lease = crate::engine::lock_profile(&handoff.profile)?;
     snapshot_profile(stage, &handoff.profile)?;
+    sync_snapshot(&stage.join("profile"))?;
+    fs::File::open(stage.join("profile-manifest.json"))?.sync_all()?;
+    recovery::arm(stage, handoff)?;
     println!("Verified staged bundle; replacing application");
     replace_bundle(stage, current)?;
+    fs::File::open(stage)?.sync_all()?;
+    parent.sync_all()?;
     drop(profile_lease);
     let mut child = None;
     let startup = (|| -> Result<()> {
@@ -833,15 +844,20 @@ fn apply(stage: &Path, handoff: &Handoff) -> Result<()> {
                 .wait()
                 .context("Не удалось остановить обновлённый процесс")?;
         }
+        let rejected = super::quarantine_archive(&handoff.profile, &handoff.update.sha256);
         rollback(stage, current, &handoff.profile)?;
+        fs::File::open(stage)?.sync_all()?;
+        parent.sync_all()?;
+        recovery::finish(stage, "restored")?;
+        rejected.context("Не удалось исключить повторную установку пакета")?;
         return Err(error.context("Обновление отменено; исходный пакет и профиль восстановлены"));
     }
     println!("Updated GUI acknowledged startup");
+    recovery::finish(stage, "updated")?;
     fs::remove_dir_all(stage).context("Обновление установлено; папка восстановления оставлена")?;
     Ok(())
 }
 pub fn apply_update_helper(args: &[OsString]) -> Result<()> {
-    ensure!(automatic_updates_supported(), "Автоматическая установка macOS временно отключена до проверки восстановления");
     ensure!(args.len() == 1, "Некорректный вызов установщика");
     let stage = PathBuf::from(&args[0]);
     let handoff = read_handoff(&stage)?;
@@ -850,6 +866,27 @@ pub fn apply_update_helper(args: &[OsString]) -> Result<()> {
         "Установщик вызван из другого приложения"
     );
     apply(&stage, &handoff)
+}
+pub fn recover_on_start(requested: Option<&Path>) -> Result<bool> {
+    if let Some(stage) = requested {
+        recovery::recover(stage)?;
+        return Ok(true);
+    }
+    if std::env::var_os(ACK_ENV).is_some() || std::env::args_os().len() != 1 { return Ok(false); }
+    let Ok(current) = bundle() else { return Ok(false) };
+    if current.file_name().is_some_and(|name| name == "Recovery.app")
+        && current.parent().is_some_and(|p| private_stage(p).is_ok()) {
+        recovery::recover(current.parent().unwrap())?;
+        return Ok(true);
+    }
+    if let Some(stage) = recovery::pending(&current)? {
+        let helper = stage.join("Recovery.app");
+        verify_bundle(&helper, &plist(&helper, "CFBundleShortVersionString")?)?;
+        ensure!(Command::new(helper.join("Contents/MacOS/VideoDock"))
+            .arg("--recover-macos-update").arg(stage).status()?.success(), "Восстановление отложено");
+        return Err(Command::new(current.join("Contents/MacOS/VideoDock")).exec().into());
+    }
+    Ok(false)
 }
 pub fn acknowledge_launch() -> Result<()> {
     let Some(stage) = std::env::var_os(ACK_ENV) else {
@@ -934,8 +971,8 @@ mod tests {
         };
         let install = install_on_exit(&missing, &update, &missing).unwrap_err().to_string();
         let helper = apply_update_helper(&[]).unwrap_err().to_string();
-        assert!(install.contains("временно отключена"), "{install}");
-        assert!(helper.contains("временно отключена"), "{helper}");
+        assert!(install.contains("установленное приложение"), "{install}");
+        assert!(helper.contains("Некорректный вызов"), "{helper}");
         assert!(!missing.exists());
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
@@ -1643,6 +1680,27 @@ mod tests {
         let alias = root.join(".videodock-update-alias");
         std::os::unix::fs::symlink(stage.path(), &alias).unwrap();
         assert!(private_stage(&alias).is_err());
+    }
+
+    #[test]
+    fn interrupted_bundle_exchange_identifies_the_original_before_and_after_backup_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let candidate = stage.join("VideoDock.app");
+        fs::create_dir(&current).unwrap();
+        fs::create_dir_all(&candidate).unwrap();
+        let pair = recovery::BundlePair::record(&current, &candidate).unwrap();
+        assert_eq!(pair.original(&stage, &current).unwrap(), current);
+        exchange_bundles(&current, &candidate).unwrap();
+        assert_eq!(pair.original(&stage, &current).unwrap(), candidate);
+        let backup = stage.join("previous.app");
+        fs::rename(&candidate, &backup).unwrap();
+        assert_eq!(pair.original(&stage, &current).unwrap(), backup);
+        fs::rename(&current, root.path().join("retained.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        assert!(pair.original(&stage, &current).is_err());
+        assert!(backup.is_dir());
     }
     #[test]
     #[ignore = "native signed GUI fixture; scripts/rust/check-macos-update.py"]

@@ -423,11 +423,31 @@ fn restore_interrupted_install_inner(stage: &Path, installed: &Path, profile: &P
     Ok(())
 }
 
-// shortcut: Linux auto-install stays disabled until crash recovery is verified.
-const AUTO_INSTALL_RECOVERY_VERIFIED: bool = false;
-
 fn supported_installation(executable: &Path, home: &Path, flatpak: bool, arch: bool) -> bool {
-    AUTO_INSTALL_RECOVERY_VERIFIED && eligible_installation(executable, home, flatpak, arch)
+    eligible_installation(executable, home, flatpak, arch)
+        && verified_helper(executable).and_then(|(_, digest)| {
+            verify_launch_entry(home, &digest)
+        }).is_ok()
+}
+
+fn verify_launch_entry(home: &Path, current_digest: &str) -> Result<()> {
+    let bin = home.join(".local/bin");
+    let entry = bin.join("videodock");
+    let owner = unsafe { libc::geteuid() };
+    let directory = fs::symlink_metadata(&bin)?;
+    let file = fs::symlink_metadata(&entry)?;
+    ensure!(bin.canonicalize()? == bin && directory.is_dir() && directory.uid() == owner
+        && directory.mode() & 0o022 == 0 && file.is_file() && file.uid() == owner
+        && file.mode() & 0o7777 == 0o755 && file.nlink() == 1 && file.len() <= 512 * 1024 * 1024,
+        "Небезопасная команда запуска VideoDock");
+    let digest = file_sha256(&entry)?;
+    if digest != current_digest {
+        // After an automatic upgrade the stable entry may still be the previous journal-aware launcher.
+        let lib = home.join(".local/lib");
+        verify_journal_recovery_marker(&journal_recovery_dir(&lib, &digest)?)?;
+        journal_recovery_snapshot(&lib, &digest)?;
+    }
+    Ok(())
 }
 
 fn eligible_installation(executable: &Path, home: &Path, flatpak: bool, arch: bool) -> bool {
@@ -572,6 +592,11 @@ fn verify_journal_recovery_marker(version: &Path) -> Result<()> {
 }
 
 fn independent_helper(installed: &Path) -> Result<fs::File> {
+    let (helper, digest) = verified_helper(installed)?;
+    seal_recovery(helper, &digest)
+}
+
+fn verified_helper(installed: &Path) -> Result<(fs::File, String)> {
     use sha2::{Digest, Sha256};
     let owner = unsafe { libc::geteuid() };
     let installation = installed.parent().context("Нет каталога установки")?;
@@ -616,7 +641,7 @@ fn independent_helper(installed: &Path) -> Result<fs::File> {
     ensure!(digest == external_digest
         && (bundled_info.dev(), bundled_info.ino()) != (helper_info.dev(), helper_info.ino()),
         "Независимый помощник не соответствует установленной версии");
-    seal_recovery(helper, &digest)
+    Ok((helper, digest))
 }
 
 fn seal_recovery(mut helper: fs::File, digest: &str) -> Result<fs::File> {
@@ -652,7 +677,7 @@ fn verify_running_helper(installed: &Path) -> Result<()> {
 
 pub fn install_on_exit(archive: &Path, update: &Update, profile: &Path) -> Result<()> {
     use std::os::fd::AsRawFd;
-    ensure!(AUTO_INSTALL_RECOVERY_VERIFIED, "Автоустановка Linux временно отключена: восстановление после прерывания не проверено");
+    ensure!(automatic_updates_supported(), "Для автообновления требуется проверенная пользовательская установка Arch");
     let profile = profile.canonicalize()?;
     let current = std::env::current_exe()?.canonicalize()?;
     let helper = independent_helper(&current)?;
@@ -694,7 +719,6 @@ pub fn install_on_exit(archive: &Path, update: &Update, profile: &Path) -> Resul
 }
 
 pub fn apply_update_helper(args: &[OsString]) -> Result<()> {
-    ensure!(AUTO_INSTALL_RECOVERY_VERIFIED, "Автоустановка Linux временно отключена: восстановление после прерывания не проверено");
     apply_update_handoff(args)
 }
 
@@ -722,6 +746,8 @@ fn apply_update_handoff(args: &[OsString]) -> Result<()> {
     }
     let handoff = read_handoff(path, current)?;
     let archive = super::cache_path(&handoff.profile, &handoff.update.version)?;
+    let (_, digest) = verified_helper(current)?;
+    verify_launch_entry(Path::new(&home), &digest)?;
     replace_pair_and_start(
         &archive,
         &handoff.update,
@@ -1570,30 +1596,7 @@ fn preserve_changed_profile(stage: &Path, profile: &Path) -> Result<PathBuf> {
     Ok(destination)
 }
 
-fn quarantine_archive(profile: &Path, hash: &str) -> Result<()> {
-    let updates = profile.join("updates");
-    fs::create_dir_all(&updates)?;
-    let info = fs::symlink_metadata(&updates)?;
-    ensure!(
-        info.is_dir() && !info.file_type().is_symlink()
-            && info.uid() == unsafe { libc::geteuid() } && updates.canonicalize()? == updates,
-        "Небезопасный каталог обновлений"
-    );
-    fs::set_permissions(&updates, fs::Permissions::from_mode(0o700))?;
-    let path = updates.join(format!("rejected-{hash}"));
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let marker = tempfile::NamedTempFile::new_in(&updates)?;
-            marker.as_file().sync_all()?;
-            marker.persist_noclobber(path).map_err(|error| error.error)?;
-        }
-        Err(error) => return Err(error.into()),
-    }
-    fs::File::open(&updates)?.sync_all()?;
-    fs::File::open(profile)?.sync_all()?;
-    Ok(())
-}
+use super::quarantine_archive;
 
 fn recover_pending_locked(stage: &Path, installed: &Path, profile: &Path) -> Result<()> {
     use std::io::Write;
@@ -2765,6 +2768,9 @@ mod tests {
         fs::copy(&bundled, &helper).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(profile.join("history.txt"), b"saved history").unwrap();
+        let entry = home.path().join(".local/bin/videodock");
+        fs::create_dir(entry.parent().unwrap()).unwrap();
+        fs::copy(&bundled, entry).unwrap();
         let bundle = super::super::cache_path(&profile, "999.0.0").unwrap();
         let candidate = fs::read("/usr/bin/false").unwrap();
         let new_helper = fs::read("/usr/bin/true").unwrap();
@@ -3498,13 +3504,11 @@ mod tests {
 #include <stdlib.h>
 #include <unistd.h>
 int main(void) {
-    char path[4096];
     const char *stage = getenv("VIDEODOCK_UPDATE_STAGE");
-    if (!stage || snprintf(path, sizeof(path), "%s/ready", stage) >= sizeof(path)) return 2;
-    FILE *f = fopen(path, "w");
+    if (!stage || chdir(stage)) return 2;
+    FILE *f = fopen("ready.pending", "wx");
     if (!f) return 3;
-    fprintf(f, "%ld", (long)getpid());
-    fclose(f);
+    if (fprintf(f, "%ld", (long)getpid()) < 0 || fclose(f) || rename("ready.pending", "ready")) return 4;
     sleep(30);
     return 0;
 }
@@ -3762,13 +3766,11 @@ int main(void) {
 #include <stdlib.h>
 #include <unistd.h>
 int main(void) {
-    char path[4096];
     const char *stage = getenv("VIDEODOCK_UPDATE_STAGE");
-    if (!stage || snprintf(path, sizeof(path), "%s/ready", stage) >= sizeof(path)) return 2;
-    FILE *f = fopen(path, "w");
+    if (!stage || chdir(stage)) return 2;
+    FILE *f = fopen("ready.pending", "wx");
     if (!f) return 3;
-    fprintf(f, "%ld", (long)getpid());
-    fclose(f);
+    if (fprintf(f, "%ld", (long)getpid()) < 0 || fclose(f) || rename("ready.pending", "ready")) return 4;
     sleep(30);
     return 0;
 }
@@ -3818,13 +3820,11 @@ int main(void) {
 #include <stdlib.h>
 #include <unistd.h>
 int main(void) {
-    char path[4096];
     const char *stage = getenv("VIDEODOCK_UPDATE_STAGE");
-    if (!stage || snprintf(path, sizeof(path), "%s/ready", stage) >= sizeof(path)) return 2;
-    FILE *f = fopen(path, "w");
+    if (!stage || chdir(stage)) return 2;
+    FILE *f = fopen("ready.pending", "wx");
     if (!f) return 3;
-    fprintf(f, "%ld", (long)getpid());
-    fclose(f);
+    if (fprintf(f, "%ld", (long)getpid()) < 0 || fclose(f) || rename("ready.pending", "ready")) return 4;
     sleep(5);
     return 0;
 }
@@ -3880,10 +3880,10 @@ int main(void) {
     f = fopen(path, "w");
     if (!f) return 8;
     fputs("invalid", f); fclose(f);
-    if (snprintf(path, sizeof(path), "%s/ready", stage) >= sizeof(path)) return 9;
-    f = fopen(path, "w");
+    if (chdir(stage)) return 9;
+    f = fopen("ready.pending", "wx");
     if (!f) return 10;
-    fprintf(f, "%ld", (long)getpid()); fclose(f);
+    if (fprintf(f, "%ld", (long)getpid()) < 0 || fclose(f) || rename("ready.pending", "ready")) return 11;
     sleep(30);
     return 0;
 }
@@ -4159,7 +4159,7 @@ int main(void) {
     }
 
     #[test]
-    fn automatic_installation_is_disabled_until_interrupted_updates_are_recoverable() {
+    fn automatic_installation_requires_an_independent_verified_launch_command() {
         let home = tempfile::tempdir().unwrap();
         let install = home.path().join(".local/lib/videodock");
         fs::create_dir_all(&install).unwrap();
@@ -4167,20 +4167,28 @@ int main(void) {
         let executable = install.join("videodock");
         fs::write(&executable, b"existing executable").unwrap();
         assert!(!supported_installation(&executable, home.path(), false, true));
-        let update = Update {
-            version: "999.0.0".into(),
-            url: String::new(),
-            sha256: String::new(),
-            bytes: 0,
-        };
-        assert!(install_on_exit(&executable, &update, home.path())
-            .unwrap_err()
-            .to_string()
-            .contains("временно отключена"));
-        assert!(apply_update_helper(&[])
-            .unwrap_err()
-            .to_string()
-            .contains("временно отключена"));
+        let bundled = install.join("videodock-recover");
+        fs::copy("/usr/bin/true", &bundled).unwrap();
+        fs::set_permissions(&bundled, fs::Permissions::from_mode(0o755)).unwrap();
+        let lib = install.parent().unwrap();
+        let root = lib.join("videodock-recovery");
+        let version = root.join(file_sha256(&bundled).unwrap());
+        fs::create_dir_all(&version).unwrap();
+        for dir in [&root, &version] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let helper = version.join("videodock-recover");
+        fs::copy(&bundled, &helper).unwrap();
+        assert!(!supported_installation(&executable, home.path(), false, true));
+        let entry = home.path().join(".local/bin/videodock");
+        fs::create_dir(entry.parent().unwrap()).unwrap();
+        fs::copy(&bundled, &entry).unwrap();
+        assert!(supported_installation(&executable, home.path(), false, true));
+        fs::write(&entry, b"unrelated command").unwrap();
+        assert!(!supported_installation(&executable, home.path(), false, true));
+        fs::remove_file(&entry).unwrap();
+        std::os::unix::fs::symlink(&helper, &entry).unwrap();
+        assert!(!supported_installation(&executable, home.path(), false, true));
         assert_eq!(fs::read(executable).unwrap(), b"existing executable");
     }
 

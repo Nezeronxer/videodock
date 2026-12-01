@@ -36,7 +36,7 @@ ffmpeg -L > "$package/licenses/ffmpeg-license.txt" 2>&1
 ffmpeg -buildconf > "$package/licenses/ffmpeg-buildconf.txt" 2>&1
 printf '%s\n' \
     'Arch Linux x86_64 build. Install matching runtime packages: qt6-base qt6-declarative qt6-webengine qt6-5compat qt6-svg ffmpeg xdg-utils. Run bin/videodock, or install for the current user with ./install.sh --prebuilt. Other distributions require a matching build or Flatpak; this is not a portable glibc bundle.' \
-    'bin/videodock-recover is an experimental manual recovery tool. Keep this archive outside the installed application directory. Automatic updates remain disabled until recovery is verified.' \
+    'The per-user installer provides a stable launch command and independent recovery helper for updates on Arch. A standalone executable or a system package must be updated manually. Keep this archive outside the installed application directory.' \
     'Manual recovery: bin/videodock-recover --restore-install <absolute-stage-or-backup-path> <absolute-installation-directory> <absolute-profile-path>. It refuses changed profiles or conflicting installations; keep all files if recovery fails.' \
     'If the installed candidate is damaged after exchange: bin/videodock-recover --export-install-previous <absolute-stage-or-backup-path> <absolute-installation-directory> <absolute-profile-path> <new-absolute-export-path>. The exported profile is the old snapshot, not the current profile; newer data remains in the original profile.' \
     > "$package/README.txt"
