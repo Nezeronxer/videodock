@@ -50,8 +50,8 @@ def producer_sources_match(paths, kind):
     return all(nonruntime(path) or (kind != 'macos' and path in {
         'scripts/rust/repair-macos-frameworks.py', 'scripts/rust/import-macos-signing.py',
         'scripts/rust/package-macos-release.py'})
-               or (kind == 'windows' and (path == 'crates/core/src/updater/macos.rs'
-                                          or path.startswith('crates/core/src/updater/macos/')))
+               or (kind == 'windows' and path in {
+                   'crates/core/src/updater/macos.rs', 'crates/core/src/updater/macos/recovery.rs'})
                for path in paths)
 
 
@@ -285,6 +285,7 @@ def main():
         assert not producer_sources_match(['scripts/rust/repair-macos-frameworks.py'], 'macos')
         assert producer_sources_match(['crates/core/src/updater/macos.rs'], 'windows')
         assert producer_sources_match(['crates/core/src/updater/macos/recovery.rs'], 'windows')
+        assert not producer_sources_match(['crates/core/src/updater/macos/other-input'], 'windows')
         assert not producer_sources_match(['crates/core/src/updater/macos/recovery.rs'], 'linux')
         assert not producer_sources_match(['crates/core/src/updater/macos.rs'], 'linux')
         assert not producer_sources_match(['crates/core/src/updater/macos.rs'], 'macos')
