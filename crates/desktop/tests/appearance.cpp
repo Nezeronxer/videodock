@@ -23,7 +23,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
-#include <QWheelEvent>
+#include <QtTest/qtestwheel.h>
 #include <QKeySequence>
 #include <QTest>
 #include <QScopeGuard>
@@ -804,12 +804,18 @@ int main(int argc, char **argv) {
                     backend->publish();
                     invoke(dialog, "open");
                     auto *formatView = qobject_cast<QQuickItem *>(named(window, "formatOptions"));
-                    const auto wheelPoint = formatView->mapToScene(QPointF(100, 30));
+                    auto *viewport = formatView->parentItem();
+                    while (viewport && !viewport->property("contentY").isValid())
+                        viewport = viewport->parentItem();
+                    check(viewport != nullptr, "Format scroll viewport missing");
+                    const auto wheelPoint = viewport->mapToScene(QPointF(viewport->width()/2, viewport->height()/2));
+                    QTest::mouseMove(window, wheelPoint.toPoint());
+                    QTest::wheelEvent(window, wheelPoint, {}, {}, Qt::NoModifier, Qt::ScrollBegin);
                     for (int index = 0; index < 12; ++index) {
-                        QWheelEvent wheel(wheelPoint, window->mapToGlobal(wheelPoint.toPoint()), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-                        QCoreApplication::sendEvent(window, &wheel);
+                        QTest::wheelEvent(window, wheelPoint, QPoint(0, -120), QPoint(0, -64), Qt::NoModifier, Qt::ScrollUpdate);
                         QTest::qWait(30);
                     }
+                    QTest::wheelEvent(window, wheelPoint, {}, {}, Qt::NoModifier, Qt::ScrollEnd);
                     QQuickItem *last = nullptr;
                     std::function<void(QQuickItem *)> findLast = [&](QQuickItem *parent) {
                         for (auto *item : parent->childItems()) {
@@ -821,7 +827,10 @@ int main(int argc, char **argv) {
                     check(last != nullptr, "Last format option missing");
                     QTest::qWait(700);
                     const auto lastPoint = last->mapToScene(QPointF(last->width()/2, last->height()/2)).toPoint();
-                    check(lastPoint.y() >= 0 && lastPoint.y() < window->height(), "Wheel did not bring last format into view");
+                    check(viewport->contains(viewport->mapFromScene(lastPoint)),
+                          QStringLiteral("Wheel did not reveal the last format (scroll %1/%2, viewport height %3, row y %4)")
+                          .arg(viewport->property("contentY").toDouble()).arg(viewport->property("contentHeight").toDouble())
+                          .arg(viewport->height()).arg(viewport->mapFromScene(lastPoint).y()));
                     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, lastPoint);
                     QTest::qWait(150);
                     check(dialog->property("selectedFormatId").toString() == "format-11", "Wheel and click did not select last format");
