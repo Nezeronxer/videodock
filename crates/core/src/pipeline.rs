@@ -846,7 +846,8 @@ pub async fn run(
         } else {
             let codec = streams.iter().find(|s| s["codec_type"] == "video")
                 .and_then(|s| s["codec_name"].as_str()).context("Неизвестный видеокодек")?;
-            args.extend(["-c:v:0".into(), codec.into(), "-fps_mode:v:0".into(), "passthrough".into()]);
+            args.extend(["-c:v:0".into(), codec.into(), "-fps_mode:v:0".into(), "passthrough".into(),
+                "-filter:v:0".into(), format!("select=lt(t\\,{:.7})", end - 0.000001)]);
         }
         if ext == "mp4" { args.extend(["-movflags".into(), "+faststart".into()]); }
         args.push(trimmed.to_string_lossy().into_owned());

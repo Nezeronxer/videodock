@@ -49,7 +49,8 @@ def nonruntime(path):
 def producer_sources_match(paths, kind):
     return all(nonruntime(path) or (kind != 'macos' and path in {
         'scripts/rust/repair-macos-frameworks.py', 'scripts/rust/import-macos-signing.py',
-        'scripts/rust/package-macos-release.py', 'crates/core/src/updater/macos.rs'})
+        'scripts/rust/package-macos-release.py'})
+               or (kind == 'windows' and path == 'crates/core/src/updater/macos.rs')
                for path in paths)
 
 
@@ -282,7 +283,7 @@ def main():
         assert producer_sources_match(['scripts/rust/repair-macos-frameworks.py'], 'linux')
         assert not producer_sources_match(['scripts/rust/repair-macos-frameworks.py'], 'macos')
         assert producer_sources_match(['crates/core/src/updater/macos.rs'], 'windows')
-        assert producer_sources_match(['crates/core/src/updater/macos.rs'], 'linux')
+        assert not producer_sources_match(['crates/core/src/updater/macos.rs'], 'linux')
         assert not producer_sources_match(['crates/core/src/updater/macos.rs'], 'macos')
         print('Release gate self-check passed')
         return

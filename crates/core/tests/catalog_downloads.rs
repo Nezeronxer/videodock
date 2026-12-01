@@ -15,7 +15,9 @@ use videodock_media::{Auth, Selection, catalog::Catalog};
 async fn tiktok_outro_preserves_content_and_audio() {
     use videodock_media::{Format, Media, Protocol};
     let base = std::env::var("VIDEODOCK_TEST_TIKTOK_FIXTURES").unwrap();
-    let output_dir = tempfile::tempdir().unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let output_dir = std::env::var_os("VIDEODOCK_TEST_OUTPUT_DIR")
+        .map(std::path::PathBuf::from).unwrap_or_else(|| temporary.path().to_owned());
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     for (file, end) in [
         ("outro-positive/sample-1.mp4", 24.700),
@@ -24,7 +26,7 @@ async fn tiktok_outro_preserves_content_and_audio() {
         ("outro-positive/sample-4.mp4", 9.633),
         ("outro-positive/sample-5.mp4", 15.400),
         ("outro-positive/sample-6.mp4", 19.100),
-        ("outro-positive/sample-7.mp4", 28.767),
+        ("outro-positive/sample-7.mp4", 28.766667),
         ("outro-positive/sample-8.mp4", 10.010),
         ("outro-check-2026-11-27/TikTok.mp4", 24.402),
         ("media/TikTok-adaptive-audio.mp4", 148.886),
@@ -38,7 +40,7 @@ async fn tiktok_outro_preserves_content_and_audio() {
             formats: vec![format], ..Media::default() };
         let stage = tempfile::tempdir().unwrap();
         let output = pipeline::run(media, client.clone(), Options { selection: Selection::default(),
-            output_dir: output_dir.path().to_owned(), filename: None, tags: false,
+            output_dir: output_dir.clone(), filename: None, tags: false,
             skip_duplicates: false, embed_subtitles: false }, stage.path().to_owned(),
             CancellationToken::new(), Arc::new(Limiter::new(0)), Arc::new(|_| {})).await.unwrap();
         let duration: f64 = output.info["format"]["duration"].as_str().unwrap().parse().unwrap();
@@ -48,8 +50,27 @@ async fn tiktok_outro_preserves_content_and_audio() {
             .output().await.unwrap();
         assert!(decoded.status.success() && decoded.stderr.is_empty(), "{file}: {}",
             String::from_utf8_lossy(&decoded.stderr));
+        if file.starts_with("outro-positive/") {
+            let source = last_test_frame(&format!("{base}/{file}"),
+                &format!("between(t\\,{:.6}\\,{:.6})", end - 0.3, end - 0.001)).await;
+            let saved = last_test_frame(output.path.to_str().unwrap(),
+                &format!("gte(t\\,{:.6})", end - 0.3)).await;
+            let delta: usize = source.iter().zip(&saved).map(|(a,b)| a.abs_diff(*b) as usize).sum();
+            assert!(delta < source.len()*3, "{file}: last saved frame differs from last content frame");
+        }
         println!("{file}: {duration:.3}s");
     }
+}
+
+async fn last_test_frame(input: &str, select: &str) -> Vec<u8> {
+    const SIZE: usize = 64 * 64 * 3;
+    let decoded = tokio::process::Command::new("ffmpeg")
+        .args(["-nostdin","-v","error","-i",input,"-map","0:v:0","-vf"])
+        .arg(format!("select={select},scale=64:64:flags=area"))
+        .args(["-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","-"])
+        .output().await.unwrap();
+    assert!(decoded.status.success() && decoded.stdout.len() >= SIZE);
+    decoded.stdout[decoded.stdout.len()-SIZE..].to_vec()
 }
 
 async fn full_sample(service: &str, address: &str, audio: bool) {
