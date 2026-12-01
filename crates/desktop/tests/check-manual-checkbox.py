@@ -28,6 +28,7 @@ ApplicationWindow {
         anchors.fill: parent
         model: [{id:"one"}]
         delegate: ItemDelegate {
+            id: playlistRow
             required property var modelData
             width: ListView.view.width
             height: 56
