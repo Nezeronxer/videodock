@@ -10,7 +10,11 @@ profile snapshot alongside it. A temporary per-user LaunchAgent opens that copy 
 the next login if the update was interrupted. A normal app launch also checks for
 an unfinished transaction. A successful update or rollback removes the agent.
 If the profile changed after the snapshot, recovery preserves both bundles, the
-live profile and the snapshot for inspection.
+live profile and the snapshot for inspection and ends automatic retries for that
+archive. To inspect the old state separately, copy the previous signed app and
+the entire saved `profile` directory into a new folder. Launch that copy's
+`Contents/MacOS/VideoDock` with `VIDEODOCK_DATA_DIR` set to the copied profile.
+The active profile stays at its original path.
 
 For a Developer ID release, run `Native build verification` with
 `platform=macos-release` as the repository owner for public Intel and Apple

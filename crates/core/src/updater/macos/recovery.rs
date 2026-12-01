@@ -220,29 +220,47 @@ pub(super) fn recover(stage: &Path) -> Result<()> {
     verify_bundle(&helper, &journal.previous_version)?;
     let old = journal.pair.original(stage, &handoff.current)?;
     verify_bundle(&old, &journal.previous_version)?;
-    if profile_entry_exists(&stage.join("outcome"))? {
+    let outcome = stage.join("outcome");
+    if profile_entry_exists(&outcome)? {
+        let info = fs::symlink_metadata(&outcome)?;
+        ensure!(
+            info.is_file() && info.len() < 100,
+            "Неверное подтверждение обновления"
+        );
         return finish(
             stage,
             if old == handoff.current {
                 "restored"
+            } else if fs::read_to_string(outcome)? == format!("{} review", journal.handoff_sha256) {
+                "review"
             } else {
                 "updated"
             },
         );
     }
+    finish(stage, restore_verified(stage, &handoff, &old)?)
+}
+
+fn restore_verified(stage: &Path, handoff: &Handoff, old: &Path) -> Result<&'static str> {
     let _lease = crate::engine::lock_profile(&handoff.profile)
         .context("Профиль занят; восстановление отложено")?;
     if old != handoff.current {
-        ensure!(
-            profile_matches_snapshot(stage, &handoff.profile)?,
-            "Профиль изменился; текущие данные, прежний профиль и оба приложения сохранены"
-        );
-        exchange_bundles(&old, &handoff.current)?;
+        if !profile_matches_snapshot(stage, &handoff.profile)? {
+            super::super::quarantine_archive(&handoff.profile, &handoff.update.sha256)?;
+            eprintln!(
+                "Профиль изменился. Текущие данные, прежний профиль и оба приложения сохранены в {}",
+                stage.display()
+            );
+            return Ok("review");
+        }
+        exchange_bundles(old, &handoff.current)?;
     }
     fs::File::open(stage)?.sync_all()?;
     fs::File::open(stage.parent().unwrap())?.sync_all()?;
-    super::super::quarantine_archive(&handoff.profile, &handoff.update.sha256)?;
-    finish(stage, "restored")
+    if old != handoff.current {
+        super::super::quarantine_archive(&handoff.profile, &handoff.update.sha256)?;
+    }
+    Ok("restored")
 }
 
 pub(super) fn pending(current: &Path) -> Result<Option<PathBuf>> {
@@ -273,4 +291,50 @@ pub(super) fn pending(current: &Path) -> Result<Option<PathBuf>> {
         }
     }
     Ok(pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_profile_ends_automatic_retries_without_replacing_either_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let stage = root.join(".videodock-update-test");
+        let current = root.join("VideoDock.app");
+        let previous = stage.join("previous.app");
+        let profile = root.join("profile");
+        fs::create_dir_all(&previous).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(current.join("version"), "new").unwrap();
+        fs::write(previous.join("version"), "old").unwrap();
+        fs::write(profile.join("state.sqlite"), "original").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        fs::write(profile.join("state.sqlite"), "changed").unwrap();
+        let handoff = Handoff {
+            current: current.clone(),
+            profile: profile.clone(),
+            parent: 2,
+            update: Update {
+                version: "0.2.6".into(),
+                sha256: "a".repeat(64),
+                bytes: 1,
+                url: String::new(),
+            },
+        };
+        assert_eq!(
+            restore_verified(&stage, &handoff, &previous).unwrap(),
+            "review"
+        );
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(previous.join("version")).unwrap(), b"old");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"changed");
+        assert_eq!(
+            fs::read(stage.join("profile/state.sqlite")).unwrap(),
+            b"original"
+        );
+        assert!(crate::updater::rejected(&profile, &handoff.update).unwrap());
+    }
 }

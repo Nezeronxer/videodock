@@ -181,6 +181,11 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                         assert database.execute('SELECT value FROM fixture_migration').fetchone() == ('committed migration',)
                     run(['/usr/bin/codesign', '--verify', '--deep', '--strict', preserved[0] / 'previous.app'],
                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    stage = preserved[0]
+                    run([stage / 'Recovery.app/Contents/MacOS/VideoDock', '--recover-macos-update', stage], timeout=60)
+                    assert (stage / 'outcome').read_text().endswith(' review') and version(current) == '999.0.0'
+                    with sqlite3.connect(profile / 'state.sqlite') as database:
+                        assert database.execute('SELECT value FROM fixture_migration').fetchone() == ('committed migration',)
                     break
             elif rollback:
                 recovered = [stage for stage in stages if (stage / 'profile/state.sqlite').is_file()
