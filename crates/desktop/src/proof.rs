@@ -1,5 +1,5 @@
 //! One-shot private IPC. This branch never opens the normal profile or Engine.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{Read, Write};
 
 const LIMIT: usize = 32 * 1024;

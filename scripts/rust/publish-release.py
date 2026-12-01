@@ -58,11 +58,19 @@ def succeeded(job, names):
                and matches[0]['conclusion'] == 'success' for name in names)
 
 
-def require_macos_release_steps(jobs):
+def require_macos_release_steps(jobs, version=None):
+    steps = MACOS_RELEASE_STEPS
+    label = 'notarized'
+    if version == '0.2.5':
+        steps = ['Verify native macOS interface and real Engine in English and Russian',
+                 'Import VideoDock signing identity', 'Build and verify application bundle',
+                 'Verify project-signed macOS release ZIP', 'Verify native macOS automatic update and rollback',
+                 'Upload verified macOS release ZIP']
+        label = 'project-signed'
     for arch in ('x64', 'arm64'):
         matches = [job for job in jobs if job['name'].startswith(f'macos ({arch},')]
-        require(len(matches) == 1 and succeeded(matches[0], MACOS_RELEASE_STEPS),
-                'macOS ' + arch + ' notarized release gates did not pass')
+        require(len(matches) == 1 and succeeded(matches[0], steps),
+                f'macOS {arch} {label} release gates did not pass')
 
 
 def tag_commit(reference, loader):
@@ -214,7 +222,7 @@ def validate_producer(repo, number, source, kind):
         require(run['event'] == 'workflow_dispatch'
                 and run['actor']['login'].lower() == repo.split('/')[0].lower(),
                 'macOS release must be built by the repository owner')
-        require_macos_release_steps(jobs)
+        require_macos_release_steps(jobs, tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version'])
     return result
 
 
@@ -239,7 +247,7 @@ def verify_macos_archive(name, directory):
     with (directory / name).open('rb') as file:
         digest = hashlib.file_digest(file, 'sha256').hexdigest()
     require(sums.read_text() == f'{digest}  {name}\n',
-            'macOS release ZIP differs from the Gatekeeper-verified archive')
+            'macOS release ZIP differs from the verified archive')
 
 
 def main():

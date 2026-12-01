@@ -32,6 +32,9 @@ AppDialog {
     property var formats: (manual.formats || []).filter(function (f) {
         return (!mediaType.currentText || !f.media_type || f.media_type === mediaType.currentText || (mediaType.currentText === "audio" && !!f.audio_codec)) && (codec.currentText === "Any" || String(f.video_codec || f.audio_codec || "") === codec.currentText) && (fps.currentText === "Any" || String(f.fps || "") === fps.currentText) && root.matchesVR(f);
     })
+    readonly property var batchFormats: formats.filter(function (format, index, all) {
+        return all.findIndex(function (other) { return (other.quality || "Original") === (format.quality || "Original"); }) === index;
+    })
 
     function matchesVR(format) {
         var requested = requestedVR;
@@ -480,6 +483,7 @@ AppDialog {
                     model: (root.manual.items || []).filter(function (item) { return !root.itemSearch || (item.title || "").toLowerCase().indexOf(root.itemSearch.toLowerCase()) >= 0; })
                     ScrollBar.vertical: ScrollBar {}
                     delegate: ItemDelegate {
+                        id: playlistRow
                         required property var modelData
                         width: ListView.view.width
                         height: root.collapsed ? 40 : 56
@@ -489,20 +493,20 @@ AppDialog {
                         }
                         contentItem: RowLayout {
                             CheckBox {
-                                checked: !!modelData && root.selectedItems.indexOf(modelData.id) >= 0
+                                checked: !!playlistRow.modelData && root.selectedItems.indexOf(playlistRow.modelData.id) >= 0
                                 onClicked: {
                                     root.userSelection = true;
-                                    root.selectedItems = root.toggle(root.selectedItems, modelData.id);
+                                    root.selectedItems = root.toggle(root.selectedItems, playlistRow.modelData.id);
                                 }
                             }
                             Label {
                                 textFormat: Text.PlainText
-                                text: modelData.title || modelData.id
+                                text: playlistRow.modelData.title || playlistRow.modelData.id
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
                             }
-                            Label { text: modelData.duration || ""; color: root.app.theme.secondary }
-                            Label { text: modelData.error || modelData.size || ""; color: modelData.error ? root.app.theme.error : root.app.theme.secondary }
+                            Label { text: playlistRow.modelData.duration || ""; color: root.app.theme.secondary }
+                            Label { text: playlistRow.modelData.error || playlistRow.modelData.size || ""; color: playlistRow.modelData.error ? root.app.theme.error : root.app.theme.secondary }
                         }
                     }
                 }
@@ -774,17 +778,17 @@ AppDialog {
                                 objectName: "formatSelector"
                                 Layout.fillWidth: true
                                 from: 0
-                                to: Math.max(0, root.formats.length - 1)
+                                to: Math.max(0, root.batchFormats.length - 1)
                                 stepSize: 1
                                 snapMode: Slider.SnapAlways
-                                enabled: root.formats.length > 0
-                                value: Math.max(0, root.formats.findIndex(function (format) { return format.id === root.selectedFormatId; }))
-                                onMoved: { root.selectedFormatId = root.formats[Math.round(value)].id; root.editFormat(["quality", "audio_bitrate", "video_codec", "audio_codec", "fps", "format_id"]); }
+                                enabled: root.batchFormats.length > 0
+                                value: Math.max(0, root.batchFormats.findIndex(function (format) { return (format.quality || "Original") === (root.selectedFormat.quality || "Original"); }))
+                                onMoved: { root.selectedFormatId = root.batchFormats[Math.round(value)].id; root.editFormat(["quality", "audio_bitrate", "video_codec", "audio_codec", "fps", "format_id"]); }
                             }
                             RowLayout {
                                 Layout.fillWidth: true
                                 Repeater {
-                                    model: root.formats
+                                    model: root.batchFormats
                                     Label { required property var modelData; text: root.app.optionLabel(modelData.quality || "Original"); Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; color: root.app.theme.secondary }
                                 }
                             }

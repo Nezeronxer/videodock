@@ -90,6 +90,9 @@ impl Catalog {
             "Недопустимый Cookie-заголовок"
         );
         let host = url.host_str().unwrap_or_default();
+        if domain(host, "netflix.com") || domain(host, "kinopoisk.ru") {
+            return self.open_film(&url).await;
+        }
         if domain(host, "youtube.com") || host == "youtu.be" || domain(host, "youtube-nocookie.com")
         {
             return crate::youtube::YouTube::new(self.proxy.as_deref())
@@ -303,6 +306,452 @@ impl Catalog {
             .map_err(|_| anyhow!("Не удалось запросить публичный API сервиса"))?;
         json_response(response).await
     }
+    async fn tmdb_duration(&self, film: &Value) -> Option<f64> {
+        let claims = film["claims"]["P4947"].as_array()?;
+        if claims.len() != 1 {
+            return None;
+        }
+        let id = claims[0]["mainsnak"]["datavalue"]["value"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit()))?;
+        let mut url = Url::parse(&format!("https://www.themoviedb.org/movie/{id}")).ok()?;
+        for _ in 0..3 {
+            let response = self.http.get(url.clone())
+                .header(reqwest::header::USER_AGENT, APP_UA)
+                .send().await.ok()?;
+            if response.status().is_redirection() {
+                let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+                url = url.join(location).ok()?;
+                if url.scheme() != "https"
+                    || url.host_str() != Some("www.themoviedb.org")
+                    || url.port_or_known_default() != Some(443)
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                {
+                    return None;
+                }
+                continue;
+            }
+            check_status(response.status()).ok()?;
+            return tmdb_duration_from_html(&body(response).await.ok()?, id);
+        }
+        None
+    }
+    async fn open_film(&self, origin: &Url) -> Result<Media> {
+        let host = origin.host_str().unwrap_or_default();
+        let parts: Vec<_> = origin.path_segments().into_iter().flatten().collect();
+        let (property, id) = if domain(host, "netflix.com") {
+            let index = parts
+                .iter()
+                .position(|part| *part == "title" || *part == "watch");
+            (
+                "P1874",
+                index.and_then(|index| parts.get(index + 1)).copied(),
+            )
+        } else {
+            let index = parts.iter().position(|part| *part == "film");
+            (
+                "P2603",
+                index.and_then(|index| parts.get(index + 1)).copied(),
+            )
+        };
+        let id = id
+            .filter(|id| !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()))
+            .ok_or_else(|| anyhow!("Нужна ссылка на отдельный фильм"))?;
+        let query = format!(
+            "SELECT DISTINCT ?film WHERE {{ ?film wdt:{property} \"{id}\"; wdt:P31/wdt:P279* wd:Q11424. }} LIMIT 2"
+        );
+        let mut address = Url::parse("https://query.wikidata.org/sparql")?;
+        address
+            .query_pairs_mut()
+            .append_pair("query", &query)
+            .append_pair("format", "json");
+        let response = self.get_json(address).await?;
+        let matches = response["results"]["bindings"]
+            .as_array()
+            .ok_or_else(|| anyhow!("Wikidata не вернула данные о фильме"))?;
+        ensure!(
+            matches.len() == 1,
+            "Фильм не найден однозначно в открытом каталоге"
+        );
+        let entity = matches[0]["film"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .strip_prefix("http://www.wikidata.org/entity/")
+            .filter(|id| id.starts_with('Q') && id[1..].bytes().all(|b| b.is_ascii_digit()))
+            .ok_or_else(|| anyhow!("Wikidata вернула неверный идентификатор"))?;
+        let data = self
+            .get_json(Url::parse(&format!(
+                "https://www.wikidata.org/wiki/Special:EntityData/{entity}.json"
+            ))?)
+            .await?;
+        let film = &data["entities"][entity];
+        let minutes: Vec<f64> = film["claims"]["P2047"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|claim| {
+                let value = &claim["mainsnak"]["datavalue"]["value"];
+                let amount = value["amount"].as_str()?.parse::<f64>().ok()?;
+                match value["unit"].as_str()? {
+                    "http://www.wikidata.org/entity/Q7727" => Some(amount),
+                    "http://www.wikidata.org/entity/Q11574" => Some(amount / 60.0),
+                    _ => None,
+                }
+            })
+            .filter(|minutes| (1.0..=600.0).contains(minutes))
+            .collect();
+        let title = film["labels"]["en"]["value"]
+            .as_str()
+            .or_else(|| film["labels"]["ru"]["value"].as_str())
+            .or_else(|| film["labels"]["mul"]["value"].as_str())
+            .or_else(|| {
+                film["labels"].as_object()?.values().find_map(|label| {
+                    label["value"].as_str().filter(|value| !value.trim().is_empty())
+                })
+            })
+            .unwrap_or(id);
+        let share_alike = film["claims"]["P275"]
+            .as_array()
+            .is_some_and(|claims| claims.iter().any(|claim| {
+                claim["mainsnak"]["datavalue"]["value"]["id"].as_str() == Some("Q18199165")
+            }));
+        for claim in film["claims"]["P724"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(20)
+        {
+            let Some(archive_id) =
+                claim["mainsnak"]["datavalue"]["value"]
+                    .as_str()
+                    .filter(|value| {
+                        !value.is_empty()
+                            && value.len() <= 100
+                            && value
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    })
+            else {
+                continue;
+            };
+            let address = Url::parse(&format!("https://archive.org/metadata/{archive_id}"))?;
+            if let Ok(metadata) = self.get_json(address).await
+                && let Some(media) = minutes.iter().find_map(|minutes| {
+                    open_archive_film(origin, archive_id, title, minutes * 60.0, &metadata, share_alike)
+                })
+            {
+                return Ok(media);
+            }
+        }
+        let mut tmdb_duration = None;
+        let mut tmdb_checked = false;
+        for claim in film["claims"]["P10"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(20)
+        {
+            let full = claim["qualifiers"]["P3831"].is_null()
+                || claim["qualifiers"]["P3831"]
+                    .as_array()
+                    .is_some_and(|values| {
+                        values.iter().any(|value| {
+                            value["datavalue"]["value"]["id"].as_str() == Some("Q89347362")
+                        })
+                    });
+            let Some(name) = claim["mainsnak"]["datavalue"]["value"]
+                .as_str()
+                .filter(|name| {
+                    let name = name.to_ascii_lowercase();
+                    full && (name.ends_with(".webm") || name.ends_with(".ogv"))
+                })
+            else {
+                continue;
+            };
+            let mut address = Url::parse("https://commons.wikimedia.org/w/api.php")?;
+            address
+                .query_pairs_mut()
+                .append_pair("action", "query")
+                .append_pair("titles", &format!("File:{name}"))
+                .append_pair("prop", "videoinfo")
+                .append_pair("viprop", "url|size|metadata|extmetadata")
+                .append_pair("format", "json");
+            if let Ok(data) = self.get_json(address).await {
+                if let Some(media) = minutes.iter().find_map(|minutes| {
+                    open_commons_film(origin, name, title, minutes * 60.0, &data)
+                }) {
+                    return Ok(media);
+                }
+                if !claim["qualifiers"]["P3831"].is_null() {
+                    if !tmdb_checked {
+                        tmdb_duration = self.tmdb_duration(film).await;
+                        tmdb_checked = true;
+                    }
+                    if let Some(duration) = tmdb_duration
+                        && let Some(media) = open_commons_film(origin, name, title, duration, &data)
+                    {
+                        return Ok(media);
+                    }
+                }
+            }
+        }
+        ensure!(
+            !minutes.is_empty(),
+            "Не удалось подтвердить длительность фильма"
+        );
+        {
+            let mut channels = Vec::new();
+            for property in ["P750", "P272"] {
+                for claim in film["claims"][property]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(10)
+                {
+                    let Some(id) = claim["mainsnak"]["datavalue"]["value"]["id"]
+                        .as_str()
+                        .filter(|id| {
+                            id.starts_with('Q')
+                                && id.len() > 1
+                                && id[1..].bytes().all(|b| b.is_ascii_digit())
+                        })
+                    else {
+                        continue;
+                    };
+                    let Ok(data) = self
+                        .get_json(Url::parse(&format!(
+                            "https://www.wikidata.org/wiki/Special:EntityData/{id}.json"
+                        ))?)
+                        .await
+                    else {
+                        continue;
+                    };
+                    channels.extend(
+                        data["entities"][id]["claims"]["P2397"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|channel| {
+                                channel["mainsnak"]["datavalue"]["value"]
+                                    .as_str()
+                                    .map(str::to_owned)
+                            }),
+                    );
+                }
+            }
+            if !channels.is_empty() {
+                let youtube = crate::youtube::YouTube::new(self.proxy.as_deref()).await?;
+                let seconds: Vec<_> = minutes.iter().map(|minutes| minutes * 60.0).collect();
+                let parts = youtube_parts(film, &channels, &seconds);
+                let youtube_claims = youtube_claims_to_inspect(film, parts.as_deref().unwrap_or(&[]));
+                let mut inspected = Vec::new();
+                for claim in &youtube_claims {
+                    let id = youtube_full_id(claim).expect("filtered YouTube ID");
+                    let address = format!("https://www.youtube.com/watch?v={id}");
+                    if let Ok(mut media) = youtube.inspect(&address, &Auth::default()).await {
+                        if youtube_film_matches(claim, &media, &channels, &seconds) {
+                            media.verified_youtube = media.duration.map(|duration| crate::VerifiedYoutube {
+                                id: media.id.clone(), channel: media.channel_id.clone(), duration,
+                            });
+                            media.url = origin.to_string();
+                            media.title = format!("{title} [YouTube]");
+                            media.description = format!(
+                                "Открытая копия: YouTube ({id}); канал подтверждён через Wikidata."
+                            );
+                            return Ok(media);
+                        }
+                        inspected.push(media);
+                    }
+                }
+                if let Some(parts) = parts {
+                    let mut entries = Vec::new();
+                    for (index, (id, channel, duration)) in parts.iter().enumerate() {
+                        let Some(media) = inspected.iter().find(|media| {
+                            media.id == *id
+                                && media.channel_id == *channel
+                                && !media.formats.is_empty()
+                                && media.duration.is_some_and(|actual| {
+                                    (actual - duration).abs() <= (duration * 0.02).max(3.0)
+                                })
+                        }) else {
+                            break;
+                        };
+                        entries.push(Entry {
+                            id: id.clone(),
+                            url: format!("https://www.youtube.com/watch?v={id}"),
+                            title: format!("{title} - часть {}", index + 1),
+                            duration: media.duration,
+                            thumbnail: media.thumbnail.clone(),
+                        });
+                    }
+                    if entries.len() == parts.len() {
+                        let mut media = base_media(origin);
+                        media.kind = MediaKind::Playlist;
+                        media.title = format!("{title} [YouTube, {} частей]", parts.len());
+                        media.description =
+                            "Открытая копия: YouTube; канал подтверждён через Wikidata.".into();
+                        media.duration = Some(parts.iter().map(|part| part.2).sum());
+                        media.entries = entries;
+                        return Ok(media);
+                    }
+                }
+                if let Some(media) = self
+                        .discover_youtube_film(origin, film, &youtube, &channels, &seconds)
+                        .await?
+                {
+                    return Ok(media);
+                }
+            }
+        }
+        bail!("Для этого фильма не найдена проверенная открытая полная копия")
+    }
+
+    async fn discover_youtube_film(
+        &self,
+        origin: &Url,
+        film: &Value,
+        youtube: &crate::youtube::YouTube,
+        channels: &[String],
+        durations: &[f64],
+    ) -> Result<Option<Media>> {
+        let mut titles = Vec::new();
+        for language in ["ru", "en"] {
+            if let Some(label) = film["labels"][language]["value"].as_str() {
+                titles.push(label.to_owned());
+            }
+            titles.extend(
+                film["aliases"][language]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|alias| alias["value"].as_str().map(str::to_owned)),
+            );
+        }
+        let Some(year) = film["claims"]["P577"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|claim| claim["mainsnak"]["datavalue"]["value"]["time"].as_str())
+            .filter_map(|date| date.strip_prefix('+')?.get(..4))
+            .filter(|year| year.bytes().all(|byte| byte.is_ascii_digit()))
+            .min()
+        else {
+            return Ok(None);
+        };
+        let Some(director) = film["claims"]["P57"][0]["mainsnak"]["datavalue"]["value"]["id"]
+            .as_str()
+            .filter(|id| {
+                id.starts_with('Q') && id.len() > 1 && id[1..].bytes().all(|b| b.is_ascii_digit())
+            })
+        else {
+            return Ok(None);
+        };
+        let director = self
+            .get_json(Url::parse(&format!(
+                "https://www.wikidata.org/wiki/Special:EntityData/{director}.json"
+            ))?)
+            .await?["entities"][director]
+            .clone();
+        let directors: Vec<&str> = ["ru", "en"]
+            .into_iter()
+            .filter_map(|language| {
+                director["labels"][language]["value"]
+                    .as_str()
+                    .and_then(director_surname)
+            })
+            .collect();
+        if titles.is_empty() || directors.is_empty() {
+            return Ok(None);
+        }
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let previous_year = youtube_linked_previous_year(film, &titles, &directors, year);
+        let matches_title = |value: &str| {
+            youtube_discovered_title_matches(value, &titles, &directors, year)
+                || previous_year.as_deref().is_some_and(|previous| {
+                    youtube_discovered_title_matches(value, &titles, &directors, previous)
+                })
+        };
+        let results = youtube
+            .search_first(&format!("{} {year} {}", titles[0], directors[0]))
+            .await?;
+        let mut discovered = json!({"claims":{"P1651":[]}});
+        let mut verified = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in results {
+            if !seen.insert(entry.id.clone())
+                || !matches_title(&entry.title)
+            {
+                continue;
+            }
+            let Ok(media) = youtube.inspect(&entry.url, &Auth::default()).await else {
+                continue;
+            };
+            if media.id != entry.id
+                || !channels.contains(&media.channel_id)
+                || media.formats.is_empty()
+                || !matches_title(&media.title)
+            {
+                continue;
+            }
+            let Some(duration) = media
+                .duration
+                .filter(|duration| duration.is_finite() && *duration > 0.0)
+            else {
+                continue;
+            };
+            discovered["claims"]["P1651"].as_array_mut().unwrap().push(json!({
+                "mainsnak":{"datavalue":{"value":media.id}},
+                "qualifiers":{
+                    "P1810":[{"datavalue":{"value":media.title}}],
+                    "P2397":[{"datavalue":{"value":media.channel_id}}],
+                    "P2047":[{"datavalue":{"value":{"amount":duration.to_string(),"unit":"http://www.wikidata.org/entity/Q11574"}}}]
+                }
+            }));
+            verified.push(media);
+        }
+        let full: Vec<_> = verified
+            .iter()
+            .filter(|media| youtube_discovered_full_film(media, durations))
+            .collect();
+        if full.len() == 1 {
+            let mut media = full[0].clone();
+            media.verified_youtube = media.duration.map(|duration| crate::VerifiedYoutube {
+                id: media.id.clone(), channel: media.channel_id.clone(), duration,
+            });
+            media.url = origin.to_string();
+            media.title = format!("{} [YouTube]", titles[0]);
+            media.description = "Открытая копия: YouTube; поиск по названию, году и режиссёру, канал подтверждён через Wikidata.".into();
+            return Ok(Some(media));
+        }
+        if !full.is_empty() {
+            return Ok(None);
+        }
+        let Some(parts) = youtube_parts(&discovered, channels, durations) else {
+            return Ok(None);
+        };
+        let mut media = base_media(origin);
+        media.kind = MediaKind::Playlist;
+        media.title = format!("{} [YouTube, {} частей]", titles[0], parts.len());
+        media.description = "Открытая копия: YouTube; поиск по названию, году и режиссёру, канал подтверждён через Wikidata.".into();
+        media.duration = Some(parts.iter().map(|part| part.2).sum());
+        media.entries = parts
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, _, duration))| Entry {
+                thumbnail: verified
+                    .iter()
+                    .find(|media| media.id == id)
+                    .map(|media| media.thumbnail.clone())
+                    .unwrap_or_default(),
+                url: format!("https://www.youtube.com/watch?v={id}"),
+                id,
+                title: format!("{} - часть {}", titles[0], index + 1),
+                duration: Some(duration),
+            })
+            .collect();
+        Ok(Some(media))
+    }
     async fn post_json(&self, url: &str, value: &Value) -> Result<Value> {
         let response = self
             .http
@@ -313,6 +762,934 @@ impl Catalog {
             .await
             .map_err(|_| anyhow!("Не удалось запросить публичный API сервиса"))?;
         json_response(response).await
+    }
+}
+
+fn director_surname(name: &str) -> Option<&str> {
+    name.split(',').next()?.split_whitespace().last()
+}
+
+fn youtube_linked_previous_year(
+    film: &Value,
+    titles: &[&str],
+    directors: &[&str],
+    year: &str,
+) -> Option<String> {
+    let previous = year.parse::<u16>().ok()?.checked_sub(1)?.to_string();
+    film["claims"]["P1651"]
+        .as_array()?
+        .iter()
+        .flat_map(|claim| claim["qualifiers"]["P1810"].as_array().into_iter().flatten())
+        .any(|name| {
+            name["datavalue"]["value"].as_str().is_some_and(|name| {
+                youtube_discovered_title_matches(name, titles, directors, &previous)
+            })
+        })
+        .then_some(previous)
+}
+
+fn youtube_discovered_full_film(media: &Media, durations: &[f64]) -> bool {
+    let excluded = Regex::new(
+        r"(?i)(?:^|[^\pL\pN])(?:трейлер|трейлеры|фрагмент|отрывок|часть|серия|trailer|clip|excerpt|part|episode)(?:$|[^\pL\pN])|(?:^|[^\pL\pN])[0-9]{1,2}(?:-я)?\s+(?:серия|часть)(?:$|[^\pL\pN])",
+    )
+    .expect("valid film exclusion regex");
+    !excluded.is_match(&media.title)
+        && media.duration.is_some_and(|actual| {
+            actual.is_finite()
+                && durations.iter().any(|expected| {
+                    expected.is_finite()
+                        && *expected >= 1200.0
+                        && (actual - expected).abs() <= (expected * 0.02).max(3.0)
+                })
+        })
+}
+
+fn youtube_discovered_title_matches(
+    value: &str,
+    titles: &[&str],
+    directors: &[&str],
+    year: &str,
+) -> bool {
+    let words = |value: &str| -> Vec<String> {
+        value
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let value = words(value);
+    value.iter().any(|word| word == year)
+        && directors
+            .iter()
+            .any(|director| {
+                let director = director.to_lowercase();
+                value.contains(&director)
+                    || ((director.ends_with("ский") || director.ends_with("цкий"))
+                        && director.strip_suffix("ий").is_some_and(|stem| {
+                            value.iter().any(|word| word == &format!("{stem}ого"))
+                        }))
+            })
+        && titles.iter().any(|title| {
+            let title = words(title);
+            // shortcut: short titles cannot be identified reliably, use stronger metadata to support them.
+            title.iter().map(|word| word.chars().count()).sum::<usize>() >= 4
+                && value.windows(title.len()).any(|window| window == title)
+        })
+}
+
+fn tmdb_duration_from_html(html: &str, id: &str) -> Option<f64> {
+    let document = Html::parse_document(html);
+    let selector = Selector::parse("script[type='application/ld+json']").ok()?;
+    let pattern = Regex::new(r"^PT(?:(\d{1,2})H)?(?:(\d{1,2})M)?(?:(\d{1,2})S)?$").ok()?;
+    let mut durations = Vec::new();
+    for script in document.select(&selector) {
+        let Ok(value) = serde_json::from_str::<Value>(&script.text().collect::<String>()) else {
+            continue;
+        };
+        let Some(url) = value["url"].as_str().and_then(|url| Url::parse(url).ok()) else {
+            continue;
+        };
+        let Some(part) = url.path_segments().and_then(|mut parts| {
+            (parts.next() == Some("movie")).then(|| parts.next()).flatten()
+        }) else {
+            continue;
+        };
+        if value["@type"] != "Movie"
+            || url.scheme() != "https"
+            || url.host_str() != Some("www.themoviedb.org")
+            || !(part == id || part.strip_prefix(id).is_some_and(|suffix| suffix.starts_with('-')))
+        {
+            continue;
+        }
+        let Some(captures) = value["duration"].as_str().and_then(|v| pattern.captures(v)) else {
+            continue;
+        };
+        let component = |index| captures.get(index).and_then(|v| v.as_str().parse::<u32>().ok()).unwrap_or(0);
+        let seconds = component(1) * 3600 + component(2) * 60 + component(3);
+        if (60..=36000).contains(&seconds) {
+            durations.push(seconds);
+        }
+    }
+    (durations.len() == 1).then(|| f64::from(durations[0]))
+}
+
+fn youtube_claims_to_inspect<'a>(
+    film: &'a Value,
+    parts: &[(String, String, f64)],
+) -> Vec<&'a Value> {
+    let claims = film["claims"]["P1651"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|claim| youtube_full_id(claim).is_some());
+    let mut selected: Vec<_> = claims.clone().take(10).collect();
+    for part in parts {
+        if !selected
+            .iter()
+            .any(|claim| youtube_full_id(claim) == Some(part.0.as_str()))
+            && let Some(claim) = claims
+                .clone()
+                .find(|claim| youtube_full_id(claim) == Some(part.0.as_str()))
+        {
+            selected.push(claim);
+        }
+    }
+    selected
+}
+
+fn youtube_parts(
+    film: &Value,
+    channels: &[String],
+    durations: &[f64],
+) -> Option<Vec<(String, String, f64)>> {
+    let number = Regex::new(
+        r"(?i)(?:^|[\s,(])(?:([0-9]{1,2})(?:-я)?\s+(?:серия|часть)\b|(?:episode|part)\s+([0-9]{1,2})\b)",
+    )
+    .ok()?;
+    let high_resolution = Regex::new(r"(?i)(?:^|[^\pL\pN])4[kк](?:[^\pL\pN]|$)").ok()?;
+    let mut versions: BTreeMap<bool, BTreeMap<u8, (String, String, f64)>> = BTreeMap::new();
+    for claim in film["claims"]["P1651"].as_array()? {
+        if !claim["qualifiers"]["P3831"].is_null() {
+            continue;
+        }
+        let Some(id) = youtube_full_id(claim) else {
+            continue;
+        };
+        let Some(name) = claim["qualifiers"]["P1810"][0]["datavalue"]["value"].as_str() else {
+            continue;
+        };
+        let Some(index) = number
+            .captures(name)
+            .and_then(|capture| capture.get(1).or_else(|| capture.get(2)))
+            .and_then(|number| number.as_str().parse::<u8>().ok())
+        else {
+            continue;
+        };
+        let Some(channel) = claim["qualifiers"]["P2397"][0]["datavalue"]["value"]
+            .as_str()
+            .filter(|channel| channels.iter().any(|known| known == channel))
+        else {
+            continue;
+        };
+        if index > 10 || index == 0 {
+            return None;
+        }
+        let value = &claim["qualifiers"]["P2047"][0]["datavalue"]["value"];
+        let Some(duration) = value["amount"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|duration| (1200.0..=18000.0).contains(duration))
+        else {
+            continue;
+        };
+        if value["unit"].as_str() != Some("http://www.wikidata.org/entity/Q11574") {
+            continue;
+        }
+        if versions
+            .entry(high_resolution.is_match(name))
+            .or_default()
+            .insert(index, (id.to_owned(), channel.to_owned(), duration))
+            .is_some()
+        {
+            return None;
+        }
+    }
+    let parts = versions.values().next()?;
+    if parts.len() < 2
+        || parts.keys().copied().ne(1..=parts.len() as u8)
+        || versions
+            .values()
+            .any(|version| version.keys().ne(parts.keys()))
+    {
+        return None;
+    }
+    let parts: Vec<_> = parts.values().cloned().collect();
+    let total: f64 = parts.iter().map(|part| part.2).sum();
+    if parts.iter().any(|part| part.1 != parts[0].1)
+        || parts
+            .iter()
+            .enumerate()
+            .any(|(index, part)| parts[..index].iter().any(|other| other.0 == part.0))
+        || !durations
+            .iter()
+            .any(|duration| (total - duration).abs() <= duration * 0.10)
+    {
+        return None;
+    }
+    Some(parts)
+}
+
+fn youtube_full_id(claim: &Value) -> Option<&str> {
+    let full = claim["qualifiers"]["P3831"].is_null()
+        || claim["qualifiers"]["P3831"]
+            .as_array()
+            .is_some_and(|values| {
+                values
+                    .iter()
+                    .any(|value| value["datavalue"]["value"]["id"].as_str() == Some("Q133105529"))
+            });
+    claim["mainsnak"]["datavalue"]["value"]
+        .as_str()
+        .filter(|id| {
+            full && id.len() == 11
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })
+}
+
+fn youtube_film_matches(
+    claim: &Value,
+    media: &Media,
+    channels: &[String],
+    durations: &[f64],
+) -> bool {
+    let version_durations: Vec<f64> = claim["qualifiers"]["P2047"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            let value = &value["datavalue"]["value"];
+            (value["unit"].as_str() == Some("http://www.wikidata.org/entity/Q11574"))
+                .then(|| value["amount"].as_str()?.parse::<f64>().ok())
+                .flatten()
+        })
+        .filter(|version| {
+            durations
+                .iter()
+                .any(|film| (version - film).abs() <= film * 0.05)
+        })
+        .collect();
+    let explicitly_full = !claim["qualifiers"]["P3831"].is_null();
+    youtube_full_id(claim) == Some(media.id.as_str())
+        && !media.formats.is_empty()
+        && channels.contains(&media.channel_id)
+        && (claim["qualifiers"]["P2397"].is_null()
+            || claim["qualifiers"]["P2397"]
+                .as_array()
+                .is_some_and(|values| {
+                    values.iter().any(|value| {
+                        value["datavalue"]["value"].as_str() == Some(media.channel_id.as_str())
+                    })
+                }))
+        && media.duration.is_some_and(|actual| {
+            version_durations
+                .iter()
+                .chain(durations.iter().filter(|_| explicitly_full))
+                .any(|expected| (actual - expected).abs() <= (expected * 0.02).max(3.0))
+        })
+}
+
+fn open_commons_film(
+    origin: &Url,
+    name: &str,
+    title: &str,
+    duration: f64,
+    data: &Value,
+) -> Option<Media> {
+    let pages = data["query"]["pages"].as_object()?;
+    if pages.len() != 1 {
+        return None;
+    }
+    let page = pages.values().next()?;
+    if page["title"].as_str()? != format!("File:{name}") {
+        return None;
+    }
+    let info = page["videoinfo"].as_array()?.first()?;
+    let metadata = &info["extmetadata"];
+    if metadata["License"]["value"].as_str() != Some("pd")
+        || metadata["Copyrighted"]["value"].as_str() != Some("False")
+        || number(&info["duration"])
+            .is_none_or(|seconds| (seconds - duration).abs() > (duration * 0.02).max(3.0))
+    {
+        return None;
+    }
+    let fields = info["metadata"].as_array()?;
+    let valid_field = |field: &str| fields.iter().any(|item| {
+        item["name"].as_str() == Some(field)
+            && item["value"].as_array().is_some_and(|value| !value.is_empty())
+    });
+    let ogv = name.to_ascii_lowercase().ends_with(".ogv");
+    let has_audio = if ogv {
+        let streams = fields.iter().find(|item| item["name"] == "streams")?["value"].as_array()?;
+        if streams.iter().any(|stream| {
+            !stream["value"].as_array().is_some_and(|values| {
+                values.iter().any(|field| {
+                    field["name"] == "type"
+                        && matches!(field["value"].as_str(), Some("Theora" | "Vorbis"))
+                })
+            })
+        }) {
+            return None;
+        }
+        let has_type = |codec: &str| streams.iter().any(|stream| {
+            stream["value"].as_array().is_some_and(|values| values.iter().any(|field| {
+                field["name"] == "type" && field["value"] == codec
+            }))
+        });
+        if !has_type("Theora") { return None; }
+        has_type("Vorbis")
+    } else {
+        if !valid_field("video")
+            || (fields.iter().any(|item| item["name"] == "audio") && !valid_field("audio"))
+        {
+            return None;
+        }
+        valid_field("audio")
+    };
+    let size = uint(&info["size"]).filter(|size| *size > 1_000_000)?;
+    let url = Url::parse(info["url"].as_str()?).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("upload.wikimedia.org") {
+        return None;
+    }
+    let mut stream = format(origin, "commons-0", url.as_str(), "video/webm", false).ok()?;
+    if !has_audio {
+        stream.audio_codec = None;
+        stream.silent = true;
+    }
+    stream.size = Some(size);
+    stream.width = uint(&info["width"]).and_then(|value| u32::try_from(value).ok());
+    stream.height = uint(&info["height"]).and_then(|value| u32::try_from(value).ok());
+    let mut media = base_media(origin);
+    media.title = if stream.silent {
+        format!("{title} [Wikimedia Commons, без звука]")
+    } else {
+        format!("{title} [Wikimedia Commons]")
+    };
+    media.duration = Some(duration);
+    media.description = format!(
+        "Открытая копия: Wikimedia Commons ({name}); источник определяется через Wikidata."
+    );
+    media.formats.push(stream);
+    Some(media)
+}
+
+fn open_archive_film(
+    origin: &Url,
+    id: &str,
+    title: &str,
+    duration: f64,
+    data: &Value,
+    share_alike: bool,
+) -> Option<Media> {
+    let license = Url::parse(data["metadata"]["licenseurl"].as_str()?).ok()?;
+    let author = data["metadata"]["creator"].as_str().filter(|s| !s.trim().is_empty());
+    let by_sa = share_alike && license.path() == "/licenses/by-sa/4.0/" && author.is_some();
+    if license.host_str() != Some("creativecommons.org")
+        || !(by_sa || matches!(
+            license.path(),
+            "/publicdomain/mark/1.0/" | "/publicdomain/zero/1.0/" | "/licenses/publicdomain/"
+        ))
+        || data["metadata"]["identifier"].as_str()? != id
+        || data["metadata"]["mediatype"].as_str()? != "movies"
+    {
+        return None;
+    }
+    let mut media = base_media(origin);
+    media.title = format!("{title} [Internet Archive]");
+    media.duration = Some(duration);
+    media.description =
+        format!("Открытая копия: Internet Archive ({id}); источник определяется через Wikidata.");
+    if by_sa {
+        media.title = format!("{title} [Internet Archive, CC BY-SA 4.0, {}]", author?);
+        media.description.push_str(&format!(
+            " Автор: {}; лицензия CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/",
+            author?
+        ));
+    }
+    for file in data["files"].as_array()? {
+        let Some(name) = file["name"]
+            .as_str()
+            .filter(|name| name.to_ascii_lowercase().ends_with(".mp4"))
+        else {
+            continue;
+        };
+        if number(&file["length"])
+            .is_none_or(|length| (length - duration).abs() > (duration * 0.02).max(3.0))
+        {
+            continue;
+        }
+        let Some(size) = uint(&file["size"]).filter(|size| *size > 1_000_000) else {
+            continue;
+        };
+        if file["private"].as_str() == Some("true") || file["private"] == true {
+            continue;
+        }
+        let mut url = Url::parse("https://archive.org/download/").ok()?;
+        url.path_segments_mut()
+            .ok()?
+            .pop_if_empty()
+            .push(id)
+            .push(name);
+        let mut stream = format(
+            origin,
+            &format!("archive-{}", media.formats.len()),
+            url.as_str(),
+            "video/mp4",
+            false,
+        )
+        .ok()?;
+        stream.size = Some(size);
+        stream.width = uint(&file["width"]).and_then(|value| u32::try_from(value).ok());
+        stream.height = uint(&file["height"]).and_then(|value| u32::try_from(value).ok());
+        media.formats.push(stream);
+    }
+    (!media.formats.is_empty()).then_some(media)
+}
+
+#[cfg(test)]
+mod open_film_tests {
+    use super::*;
+
+    #[test]
+    fn tmdb_duration_requires_matching_movie_identity_and_unambiguous_duration() {
+        let html = r#"<script type="application/ld+json">
+            {"@type":"Movie","url":"https://www.themoviedb.org/movie/89059-don-juan","duration":"PT1H52M"}
+        </script>"#;
+        assert_eq!(tmdb_duration_from_html(html, "89059"), Some(6720.0));
+        assert_eq!(tmdb_duration_from_html(html, "8905"), None);
+        assert_eq!(tmdb_duration_from_html(&html.replace("www.themoviedb.org", "evil.example"), "89059"), None);
+        assert_eq!(tmdb_duration_from_html(&html.replace("PT1H52M", "PT"), "89059"), None);
+        assert_eq!(tmdb_duration_from_html(&format!("{html}{html}"), "89059"), None);
+    }
+
+    #[tokio::test]
+    #[ignore = "public TMDb metadata"]
+    async fn tmdb_duration_live() {
+        let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
+        let catalog = Catalog::new(proxy.as_deref()).unwrap();
+        let film = json!({"claims":{"P4947":[{"mainsnak":{"datavalue":{"value":"89059"}}}]}});
+        assert_eq!(catalog.tmdb_duration(&film).await, Some(6720.0));
+    }
+
+    #[test]
+    fn previous_year_requires_matching_linked_title_and_director() {
+        let mut film = json!({"claims":{"P1651":[{"qualifiers":{"P1810":[
+            {"datavalue":{"value":"Зеркало (реж. Андрей Тарковский, 1974 г.)"}}
+        ]}}]}});
+        let titles = ["Зеркало"];
+        let directors = ["Тарковский"];
+        assert_eq!(youtube_linked_previous_year(&film, &titles, &directors, "1975").as_deref(), Some("1974"));
+        assert_eq!(youtube_linked_previous_year(&film, &titles, &directors, "1976"), None);
+        assert_eq!(youtube_linked_previous_year(&film, &titles, &["Другой"], "1975"), None);
+        film["claims"]["P1651"] = json!([]);
+        assert_eq!(youtube_linked_previous_year(&film, &titles, &directors, "1975"), None);
+    }
+
+    #[test]
+    fn discovered_single_film_requires_full_duration_and_no_part_marker() {
+        let mut media = Media {
+            title: "Мир входящему (реж. Алов, 1961 г.)".into(),
+            duration: Some(5327.0),
+            ..Default::default()
+        };
+        assert!(youtube_discovered_full_film(&media, &[5400.0]));
+        media.title.push_str(" - 1-я серия");
+        assert!(!youtube_discovered_full_film(&media, &[5400.0]));
+        media.title = "Мир входящему - трейлер".into();
+        assert!(!youtube_discovered_full_film(&media, &[5400.0]));
+        media.title = "Мир входящему".into();
+        media.duration = Some(4000.0);
+        assert!(!youtube_discovered_full_film(&media, &[5400.0]));
+    }
+
+    #[test]
+    fn discovered_video_requires_matching_title_year_and_director() {
+        let titles = ["Анна Каренина", "Anna Karenina"];
+        let directors = ["Зархи", "Zarkhi"];
+        assert!(youtube_discovered_title_matches(
+            "Анна Каренина. 1-я серия (реж. Александр Зархи, 1967 г.)",
+            &titles,
+            &directors,
+            "1967"
+        ));
+        assert!(youtube_discovered_title_matches(
+            "Anna Karenina. Episode 2 (directed by Alexander Zarkhi, 1967)",
+            &titles,
+            &directors,
+            "1967"
+        ));
+        assert!(!youtube_discovered_title_matches(
+            "Анна Каренина. Фильм 1 (реж. Карен Шахназаров, 2017 г.)",
+            &titles,
+            &directors,
+            "1967"
+        ));
+        assert!(!youtube_discovered_title_matches(
+            "Другая Анна Каренина. 1 серия (Зархи, 19670)",
+            &titles,
+            &directors,
+            "1967"
+        ));
+    }
+
+    #[test]
+    fn discovered_video_matches_russian_director_genitive() {
+        assert!(youtube_discovered_title_matches(
+            "Иваново детство (1962) 4К | фильм Андрея Тарковского",
+            &["Иваново детство"],
+            &["Тарковский"],
+            "1962"
+        ));
+        assert!(!youtube_discovered_title_matches(
+            "Иваново детство (1962) | фильм Андрея Тарковскогоф",
+            &["Иваново детство"],
+            &["Тарковский"],
+            "1962"
+        ));
+    }
+
+    #[test]
+    fn discovered_video_rejects_short_alias_as_generic_word() {
+        assert!(!youtube_discovered_title_matches(
+            "A different film (Zarkhi, 1967)",
+            &["A"],
+            &["Zarkhi"],
+            "1967"
+        ));
+    }
+
+    #[test]
+    fn youtube_parts_accepts_russian_ordinal_and_english_episode() {
+        let film = json!({"claims":{"P1651":[
+            {"mainsnak":{"datavalue":{"value":"Y5YutODgC0k"}},"qualifiers":{
+                "P1810":[{"datavalue":{"value":"Анна Каренина. 1-я серия (1967)"}}],
+                "P2397":[{"datavalue":{"value":"UCEK3tT7DcfWGWJpNEDBdWog"}}],
+                "P2047":[{"datavalue":{"value":{"amount":"+4383","unit":"http://www.wikidata.org/entity/Q11574"}}}]}},
+            {"mainsnak":{"datavalue":{"value":"x5QdY1HWok0"}},"qualifiers":{
+                "P1810":[{"datavalue":{"value":"Anna Karenina. Episode 2 (1967)"}}],
+                "P2397":[{"datavalue":{"value":"UCEK3tT7DcfWGWJpNEDBdWog"}}],
+                "P2047":[{"datavalue":{"value":{"amount":"+3888","unit":"http://www.wikidata.org/entity/Q11574"}}}]}}
+        ]}});
+        let channel = "UCEK3tT7DcfWGWJpNEDBdWog".to_owned();
+        let parts = youtube_parts(&film, &[channel], &[8220.0]).unwrap();
+        assert_eq!(
+            parts.iter().map(|part| part.0.as_str()).collect::<Vec<_>>(),
+            ["Y5YutODgC0k", "x5QdY1HWok0"]
+        );
+    }
+
+    #[test]
+    fn linked_parts_are_inspected_even_after_ten_other_links() {
+        let channel = "UCEK3tT7DcfWGWJpNEDBdWog".to_owned();
+        let mut claims: Vec<_> = (0..10)
+            .map(|index| json!({"mainsnak":{"datavalue":{"value":format!("other{index:06}")}}}))
+            .collect();
+        for (id, index) in [("Y5YutODgC0k", 1), ("x5QdY1HWok0", 2)] {
+            claims.push(json!({
+                "mainsnak":{"datavalue":{"value":id}},
+                "qualifiers":{
+                    "P1810":[{"datavalue":{"value":format!("Film part {index}")}}],
+                    "P2397":[{"datavalue":{"value":channel}}],
+                    "P2047":[{"datavalue":{"value":{"amount":"+4000","unit":"http://www.wikidata.org/entity/Q11574"}}}]
+                }
+            }));
+        }
+        let film = json!({"claims":{"P1651":claims}});
+        let parts = youtube_parts(&film, &[channel], &[8000.0]).unwrap();
+        let inspected: Vec<_> = youtube_claims_to_inspect(&film, &parts)
+            .into_iter()
+            .filter_map(youtube_full_id)
+            .collect();
+        assert!(inspected.contains(&"Y5YutODgC0k"));
+        assert!(inspected.contains(&"x5QdY1HWok0"));
+    }
+
+    #[test]
+    fn youtube_parts_separates_explicit_4k_versions_without_mixing() {
+        let channel = "UCEK3tT7DcfWGWJpNEDBdWog".to_owned();
+        let mut film = json!({"claims":{"P1651":[]}});
+        for (id, name, seconds) in [
+            ("9UGcyweYo2w", "Бег, 1 серия (драма)", 5588),
+            ("MbruWic6JzA", "Бег, 2 серия (драма)", 6011),
+            ("Vv1SuCgAy40", "Бег, 1 серия (4К, драма)", 5654),
+            ("1bSyQDD68rY", "Бег, 2 серия (4К, драма)", 6076),
+        ] {
+            film["claims"]["P1651"].as_array_mut().unwrap().push(json!({
+                "mainsnak":{"datavalue":{"value":id}},
+                "qualifiers":{
+                    "P1810":[{"datavalue":{"value":name}}],
+                    "P2397":[{"datavalue":{"value":channel}}],
+                    "P2047":[{"datavalue":{"value":{"amount":seconds.to_string(),"unit":"http://www.wikidata.org/entity/Q11574"}}}]
+                }
+            }));
+        }
+        let parts = youtube_parts(&film, std::slice::from_ref(&channel), &[11760.0]).unwrap();
+        assert_eq!(
+            parts.iter().map(|part| part.0.as_str()).collect::<Vec<_>>(),
+            ["9UGcyweYo2w", "MbruWic6JzA"]
+        );
+        film["claims"]["P1651"].as_array_mut().unwrap().remove(3);
+        assert!(youtube_parts(&film, &[channel], &[11760.0]).is_none());
+    }
+
+    #[test]
+    fn youtube_parts_accepts_complete_four_part_film_but_rejects_missing_part() {
+        let channel = "UCEK3tT7DcfWGWJpNEDBdWog".to_owned();
+        let mut film = json!({"claims":{"P1651":[]}});
+        for (id, index, seconds) in [
+            ("UsmBFet9SQU", 1, 3822),
+            ("QeHEIxpHuiY", 2, 4273),
+            ("46PS3Lb9C00", 3, 4096),
+            ("BE2eWF25HtY", 4, 3966),
+        ] {
+            film["claims"]["P1651"].as_array_mut().unwrap().push(json!({
+                "mainsnak":{"datavalue":{"value":id}},
+                "qualifiers":{
+                    "P1810":[{"datavalue":{"value":format!("Фильм. {index} серия")}}],
+                    "P2397":[{"datavalue":{"value":channel}}],
+                    "P2047":[{"datavalue":{"value":{"amount":seconds.to_string(),"unit":"http://www.wikidata.org/entity/Q11574"}}}]
+                }
+            }));
+        }
+        let parts = youtube_parts(&film, std::slice::from_ref(&channel), &[16800.0]).unwrap();
+        assert_eq!(
+            parts.iter().map(|part| part.0.as_str()).collect::<Vec<_>>(),
+            ["UsmBFet9SQU", "QeHEIxpHuiY", "46PS3Lb9C00", "BE2eWF25HtY"]
+        );
+        film["claims"]["P1651"].as_array_mut().unwrap().remove(2);
+        assert!(youtube_parts(&film, &[channel], &[16800.0]).is_none());
+    }
+
+    #[test]
+    fn youtube_parts_require_order_same_channel_and_complete_duration() {
+        let film = json!({"claims":{"P1651":[
+            {"mainsnak":{"datavalue":{"value":"uUVd9j543s8"}},"qualifiers":{
+                "P1810":[{"datavalue":{"value":"Фильм, 2 серия"}}],
+                "P2397":[{"datavalue":{"value":"UCEK3tT7DcfWGWJpNEDBdWog"}}],
+                "P2047":[{"datavalue":{"value":{"amount":"+4887","unit":"http://www.wikidata.org/entity/Q11574"}}}]}},
+            {"mainsnak":{"datavalue":{"value":"X7GuhjGZ-xs"}},"qualifiers":{
+                "P1810":[{"datavalue":{"value":"Фильм, 1 серия"}}],
+                "P2397":[{"datavalue":{"value":"UCEK3tT7DcfWGWJpNEDBdWog"}}],
+                "P2047":[{"datavalue":{"value":{"amount":"+4011","unit":"http://www.wikidata.org/entity/Q11574"}}}]}}
+        ]}});
+        let channel = "UCEK3tT7DcfWGWJpNEDBdWog".to_owned();
+        let parts = youtube_parts(&film, &[channel.clone()], &[8400.0]).unwrap();
+        assert_eq!(
+            parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
+            ["X7GuhjGZ-xs", "uUVd9j543s8"]
+        );
+        assert!(youtube_parts(&film, &[], &[8400.0]).is_none());
+        assert!(youtube_parts(&film, &[channel.clone()], &[15000.0]).is_none());
+        let mut other = film.clone();
+        other["claims"]["P1651"][0]["qualifiers"]["P1810"][0]["datavalue"]["value"] =
+            json!("Фильм, 1 серия");
+        assert!(youtube_parts(&other, &[channel.clone()], &[8400.0]).is_none());
+        other = film.clone();
+        other["claims"]["P1651"][0]["qualifiers"]["P2397"][0]["datavalue"]["value"] =
+            json!("UCother");
+        assert!(youtube_parts(&other, &[channel], &[8400.0]).is_none());
+        let mut third = film.clone();
+        let mut third_claim = third["claims"]["P1651"][0].clone();
+        third_claim["qualifiers"]["P1810"][0]["datavalue"]["value"] = json!("Фильм, 3 серия");
+        third["claims"]["P1651"]
+            .as_array_mut()
+            .unwrap()
+            .extend(std::iter::repeat(json!({})).take(8).chain([third_claim]));
+        assert!(youtube_parts(&third, &["UCEK3tT7DcfWGWJpNEDBdWog".into()], &[8400.0]).is_none());
+    }
+
+    #[test]
+    fn youtube_film_requires_full_role_distributor_channel_and_duration() {
+        let claim = json!({
+            "mainsnak":{"datavalue":{"value":"uaotkHlHJwo"}},
+            "qualifiers":{"P3831":[{"datavalue":{"value":{"id":"Q133105529"}}}],
+                          "P2397":[{"datavalue":{"value":"UCpVm7bg6pXKo1Pr6k5kxG9A"}}]}
+        });
+        let origin = Url::parse("https://www.netflix.com/title/80184131").unwrap();
+        let mut media = base_media(&origin);
+        media.id = "uaotkHlHJwo".into();
+        media.channel_id = "UCpVm7bg6pXKo1Pr6k5kxG9A".into();
+        media.duration = Some(6827.0);
+        media.formats.push(
+            format(
+                &origin,
+                "1",
+                "https://example.com/a.mp4",
+                "video/mp4",
+                false,
+            )
+            .unwrap(),
+        );
+        let channels = vec!["UCpVm7bg6pXKo1Pr6k5kxG9A".to_owned()];
+        assert!(youtube_film_matches(&claim, &media, &channels, &[6840.0]));
+        let mut other = media.clone();
+        other.channel_id = "UCincorrect".into();
+        assert!(!youtube_film_matches(&claim, &other, &channels, &[6840.0]));
+        other = media.clone();
+        other.duration = Some(120.0);
+        assert!(!youtube_film_matches(&claim, &other, &channels, &[6840.0]));
+        other = media.clone();
+        other.formats.clear();
+        assert!(!youtube_film_matches(&claim, &other, &channels, &[6840.0]));
+        let mut trailer = claim.clone();
+        trailer["qualifiers"]["P3831"] = json!([]);
+        assert!(!youtube_film_matches(
+            &trailer,
+            &media,
+            &channels,
+            &[6840.0]
+        ));
+        assert!(!youtube_film_matches(&claim, &media, &[], &[6840.0]));
+    }
+
+    #[test]
+    fn youtube_unlabelled_version_requires_confirmed_runtime_near_film() {
+        let claim = json!({
+            "mainsnak":{"datavalue":{"value":"2OccZQmxKac"}},
+            "qualifiers":{"P2397":[{"datavalue":{"value":"UCEK3tT7DcfWGWJpNEDBdWog"}}],
+                "P2047":[{"datavalue":{"value":{"amount":"+5551","unit":"http://www.wikidata.org/entity/Q11574"}}}]}
+        });
+        let origin = Url::parse("https://www.kinopoisk.ru/film/7724/").unwrap();
+        let mut media = base_media(&origin);
+        media.id = "2OccZQmxKac".into();
+        media.channel_id = "UCEK3tT7DcfWGWJpNEDBdWog".into();
+        media.duration = Some(5551.0);
+        media.formats.push(
+            format(
+                &origin,
+                "1",
+                "https://example.com/a.mp4",
+                "video/mp4",
+                false,
+            )
+            .unwrap(),
+        );
+        let channels = vec![media.channel_id.clone()];
+        assert!(youtube_film_matches(&claim, &media, &channels, &[5820.0]));
+        let mut no_channel_qualifier = claim.clone();
+        no_channel_qualifier["qualifiers"].as_object_mut().unwrap().remove("P2397");
+        assert!(youtube_film_matches(&no_channel_qualifier, &media, &channels, &[5820.0]));
+        let mut wrong_channel_qualifier = claim.clone();
+        wrong_channel_qualifier["qualifiers"]["P2397"][0]["datavalue"]["value"] = json!("UCincorrect");
+        assert!(!youtube_film_matches(&wrong_channel_qualifier, &media, &channels, &[5820.0]));
+        assert!(!youtube_film_matches(&claim, &media, &channels, &[10000.0]));
+        let mut bad = claim.clone();
+        bad["qualifiers"]["P2047"][0]["datavalue"]["value"]["unit"] = json!("1");
+        assert!(!youtube_film_matches(&bad, &media, &channels, &[5820.0]));
+        bad = claim.clone();
+        bad["qualifiers"]["P3831"] = json!([{"datavalue":{"value":{"id":"Q622550"}}}]);
+        assert!(!youtube_film_matches(&bad, &media, &channels, &[5820.0]));
+    }
+
+    #[test]
+    fn comma_ordered_director_name_matches_youtube_film_title() {
+        let director = director_surname("Самсонов, Самсон Иосифович").unwrap();
+        assert!(youtube_discovered_title_matches(
+            "Попрыгунья (реж. Самсон Самсонов, 1955)",
+            &["Попрыгунья"],
+            &[director],
+            "1955",
+        ));
+        assert!(!youtube_discovered_title_matches(
+            "Попрыгунья (реж. Иван Петров, 1955)",
+            &["Попрыгунья"],
+            &[director],
+            "1955",
+        ));
+    }
+
+    #[test]
+    fn commons_accepts_ogv_theora_and_vorbis_streams() {
+        let origin = Url::parse("https://www.kinopoisk.ru/film/91183/").unwrap();
+        let mut data = json!({"query":{"pages":{"1":{
+            "title":"File:Film.ogv",
+            "videoinfo":[{
+                "url":"https://upload.wikimedia.org/wikipedia/commons/film.ogv",
+                "duration":5006.0, "size":322864612,
+                "extmetadata":{"License":{"value":"pd"},"Copyrighted":{"value":"False"}},
+                "metadata":[{"name":"streams","value":[
+                    {"name":1,"value":[{"name":"type","value":"Theora"}]},
+                    {"name":2,"value":[{"name":"type","value":"Vorbis"}]}
+                ]}]
+            }]
+        }}}});
+        let resolve = |data: &Value| open_commons_film(&origin, "Film.ogv", "Film", 5040.0, data);
+        let media = resolve(&data).unwrap();
+        assert_eq!(media.formats[0].ext, "ogv");
+        assert!(media.formats[0].has_video());
+        assert!(media.formats[0].has_audio());
+        let mut unknown_audio = data.clone();
+        unknown_audio["query"]["pages"]["1"]["videoinfo"][0]["metadata"][0]["value"][1]["value"][0]["value"] = json!("Speex");
+        assert!(resolve(&unknown_audio).is_none());
+        data["query"]["pages"]["1"]["videoinfo"][0]["metadata"][0]["value"][0] = json!([]);
+        assert!(resolve(&data).is_none());
+    }
+
+    #[test]
+    fn commons_accepts_video_only_and_marks_it_silent() {
+        let origin = Url::parse("https://www.kinopoisk.ru/film/202255/").unwrap();
+        let data = json!({"query":{"pages":{"1":{
+            "title":"File:Oh Teacher.webm",
+            "videoinfo":[{
+                "url":"https://upload.wikimedia.org/wikipedia/commons/film.webm",
+                "duration":361.928, "size":10000000,
+                "extmetadata":{"License":{"value":"pd"},"Copyrighted":{"value":"False"}},
+                "metadata":[{"name":"video","value":[{"name":"dataformat","value":"vp8"}]}]
+            }]
+        }}}});
+        let media = open_commons_film(&origin, "Oh Teacher.webm", "Oh Teacher", 360.0, &data).unwrap();
+        assert!(media.title.contains("без звука"));
+        let format = &media.formats[0];
+        assert!(format.has_video());
+        assert!(!format.has_audio());
+        assert_eq!(serde_json::to_value(format).unwrap()["silent"], true);
+        assert!(crate::choose_formats(&media.formats, &crate::Selection::default()).is_ok());
+        assert!(crate::choose_formats(&media.formats, &crate::Selection {
+            media_type: "audio".into(), ..Default::default()
+        }).is_err());
+    }
+
+    #[test]
+    fn commons_requires_full_open_video_with_audio_and_trusted_url() {
+        let origin = Url::parse("https://www.netflix.com/title/17512136").unwrap();
+        let fixture = json!({"query":{"pages":{"1":{
+            "title":"File:Film.webm",
+            "videoinfo":[{
+                "url":"https://upload.wikimedia.org/wikipedia/commons/film.webm",
+                "duration":4496.0, "size":491719376, "width":852, "height":480,
+                "extmetadata":{"License":{"value":"pd"},"Copyrighted":{"value":"False"}},
+                "metadata":[{"name":"audio","value":[{"name":"dataformat","value":"vorbis"}]},
+                            {"name":"video","value":[{"name":"dataformat","value":"vp8"}]}]
+            }]
+        }}}});
+        let resolve = |data: &Value| open_commons_film(&origin, "Film.webm", "Film", 4500.0, data);
+        assert_eq!(resolve(&fixture).unwrap().formats[0].size, Some(491719376));
+        for (pointer, value) in [
+            ("/query/pages/1/title", json!("File:Other.webm")),
+            ("/query/pages/1/videoinfo/0/duration", json!(90)),
+            (
+                "/query/pages/1/videoinfo/0/url",
+                json!("https://upload.wikimedia.org.evil.test/film.webm"),
+            ),
+            (
+                "/query/pages/1/videoinfo/0/extmetadata/License/value",
+                json!("cc-by"),
+            ),
+            (
+                "/query/pages/1/videoinfo/0/extmetadata/Copyrighted/value",
+                json!("True"),
+            ),
+            ("/query/pages/1/videoinfo/0/metadata/0/value", json!([])),
+        ] {
+            let mut changed = fixture.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(resolve(&changed).is_none(), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn public_film_filters_trailers_and_requires_open_license_and_identity() {
+        let origin = Url::parse("https://www.kinopoisk.ru/film/8370/").unwrap();
+        let fixture = json!({
+            "metadata": {
+                "identifier": "film",
+                "mediatype": "movies",
+                "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/"
+            },
+            "files": [
+                {"name":"trailer.mp4","length":"120","size":"2000000"},
+                {"name":"feature film.mp4","length":"5750.46","size":"437653434","height":"240","width":"320"},
+                {"name":"restricted.mp4","length":"5750","size":"400000000","private":"true"}
+            ]
+        });
+        let media = open_archive_film(
+            &origin,
+            "film",
+            "Night of the Living Dead",
+            5760.0,
+            &fixture,
+            false,
+        )
+        .unwrap();
+        assert_eq!(media.url, origin.as_str());
+        assert_eq!(media.formats.len(), 1);
+        assert_eq!(
+            media.formats[0].url,
+            "https://archive.org/download/film/feature%20film.mp4"
+        );
+        assert_eq!(media.formats[0].size, Some(437653434));
+        assert_eq!(media.duration, Some(5760.0));
+        for license in [
+            "https://creativecommons.org.evil.test/publicdomain/mark/1.0/",
+            "https://example.org/publicdomain/mark/1.0/",
+            "https://creativecommons.org/licenses/by-nc/4.0/",
+            "",
+        ] {
+            let mut data = fixture.clone();
+            data["metadata"]["licenseurl"] = json!(license);
+            assert!(open_archive_film(&origin, "film", "Film", 5760.0, &data, false).is_none());
+        }
+        assert!(open_archive_film(&origin, "different-film", "Film", 5760.0, &fixture, false).is_none());
+        assert!(open_archive_film(&origin, "film", "Film", 7200.0, &fixture, false).is_none());
+        let mut licensed = fixture.clone();
+        licensed["metadata"]["licenseurl"] = json!("https://creativecommons.org/licenses/by-sa/4.0/");
+        assert!(open_archive_film(&origin, "film", "Film", 5760.0, &licensed, true).is_none());
+        licensed["metadata"]["creator"] = json!("Creator");
+        assert!(open_archive_film(&origin, "film", "Film", 5760.0, &licensed, false).is_none());
+        let licensed_media = open_archive_film(&origin, "film", "Film", 5760.0, &licensed, true).unwrap();
+        assert!(licensed_media.description.contains("Creator"));
+        assert!(licensed_media.description.contains("CC BY-SA 4.0"));
     }
 }
 
@@ -503,7 +1880,7 @@ fn extension(value: &str, mime: &str, audio: bool) -> String {
         .unwrap_or_default()
         .to_ascii_lowercase();
     if [
-        "mp4", "webm", "m4a", "mp3", "ogg", "opus", "flac", "aac", "wav", "mov", "m4v", "3gp",
+        "mp4", "webm", "ogv", "m4a", "mp3", "ogg", "opus", "flac", "aac", "wav", "mov", "m4v", "3gp",
     ]
     .contains(&ext.as_str())
     {

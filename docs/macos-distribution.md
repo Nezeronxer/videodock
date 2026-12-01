@@ -1,7 +1,11 @@
 # macOS distribution
 
-`macos` is an internal QA build using VideoDock's original self-signed identity.
-It does not produce public release inputs. Run `Native build verification` with
+Version 0.2.5 uses the same project certificate as 0.2.4. Dispatch `macos` or
+`all` as the repository owner. The job extracts each ZIP, verifies the pinned
+certificate and starts the extracted app before recording its checksum.
+First-launch instructions are in [the release notes](releases/0.2.5.md).
+
+For a Developer ID release, run `Native build verification` with
 `platform=macos-release` as the repository owner for public Intel and Apple
 Silicon packages.
 

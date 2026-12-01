@@ -52,7 +52,8 @@ pub(super) fn delivery_url(data: &Value) -> Result<&str> {
                 .as_str()
                 .is_some_and(|reason| reason.to_ascii_lowercase().contains("not a bot")) =>
         {
-            return Err(crate::proof::AttestationRetryable::Failed.into());
+            return Err(anyhow::Error::new(crate::proof::AttestationRetryable::Failed)
+                .context("YouTube просит вход для проверки. Войдите в аккаунт в настройках."));
         }
         Some("LOGIN_REQUIRED" | "AGE_CHECK_REQUIRED" | "CONTENT_CHECK_REQUIRED") => {
             anyhow::bail!(
@@ -310,11 +311,9 @@ mod tests {
             "Sign in to confirm you're not a bot",
         ] {
             let data = serde_json::json!({"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":reason}});
-            assert!(
-                delivery_url(&data)
-                    .unwrap_err()
-                    .is::<crate::proof::AttestationRetryable>()
-            );
+            let error = delivery_url(&data).unwrap_err();
+            assert!(error.is::<crate::proof::AttestationRetryable>());
+            assert!(error.to_string().contains("вход"), "{error}");
         }
         for (status, reason) in [
             ("LOGIN_REQUIRED", "This video is private"),

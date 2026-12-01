@@ -137,7 +137,7 @@ AppDialog {
                         text: root.step === 0 ? qsTr("Skip") : qsTr("Back")
                         flat: true
                         palette.windowText: root.app.green
-                        Layout.preferredWidth: 100
+                        Layout.preferredWidth: Math.max(100, implicitWidth)
                         Layout.preferredHeight: 40
                         onClicked: root.step === 0 ? root.finish() : root.step--
                     }
@@ -147,7 +147,7 @@ AppDialog {
                         highlighted: true
                         palette.dark: root.app.green
                         palette.highlightedText: root.app.theme.accentText
-                        Layout.preferredWidth: 100
+                        Layout.preferredWidth: Math.max(100, implicitWidth)
                         Layout.preferredHeight: 40
                         onClicked: root.step === root.steps.length - 1 ? root.finish() : root.step++
                     }

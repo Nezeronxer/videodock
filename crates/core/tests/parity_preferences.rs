@@ -25,12 +25,13 @@ fn whole_language_catalog_is_accepted_and_oversized_update_is_atomic() {
     assert_eq!(engine.snapshot()["settings"], before);
 }
 
-fn expire_subscription(directory: &std::path::Path) {
+fn make_legacy_subscription_due(directory: &std::path::Path) {
     let connection = rusqlite::Connection::open(directory.join("state.sqlite")).unwrap();
     let serialized: String = connection
         .query_row("SELECT value FROM state WHERE id=1", [], |row| row.get(0))
         .unwrap();
     let mut state: Value = serde_json::from_str(&serialized).unwrap();
+    state["settings"]["subscriptionUpdatePeriod"] = json!(60);
     state["subscriptions"][0]["last_checked"] = json!(0);
     connection
         .execute("UPDATE state SET value=?1 WHERE id=1", [state.to_string()])
@@ -38,15 +39,13 @@ fn expire_subscription(directory: &std::path::Path) {
 }
 
 #[test]
-fn never_interval_and_path_history_survive_restart_and_validate_atomically() {
+fn path_history_survives_restart_and_invalid_settings_are_atomic() {
     let data = TempDir::new().unwrap();
     let engine = Engine::new(data.path().join("data")).unwrap();
     let first = data.path().join("first");
     let second = data.path().join("second");
     engine
-        .dispatch(
-            json!({"action":"settings","values":{"subscriptionUpdatePeriod":"Never","path":first}}),
-        )
+        .dispatch(json!({"action":"settings","values":{"path":first}}))
         .unwrap();
     engine
         .dispatch(json!({"action":"settings","values":{"path":second}}))
@@ -55,7 +54,6 @@ fn never_interval_and_path_history_survive_restart_and_validate_atomically() {
         .dispatch(json!({"action":"settings","values":{"path":first}}))
         .unwrap();
     let settings = engine.snapshot()["settings"].clone();
-    assert_eq!(settings["subscriptionUpdatePeriod"], 0);
     let paths = settings["paths"].as_array().unwrap();
     assert_eq!(paths.first(), Some(&json!(first)));
     assert_eq!(
@@ -63,16 +61,15 @@ fn never_interval_and_path_history_survive_restart_and_validate_atomically() {
         1
     );
     assert!(paths.contains(&json!(second)));
-    assert!(engine.dispatch(json!({"action":"settings","values":{"subscriptionUpdatePeriod":-1,"path":data.path().join("rejected")}})).is_err());
+    assert!(engine.dispatch(json!({"action":"settings","values":{"proxyPort":70000,"path":data.path().join("rejected")}})).is_err());
     assert_eq!(engine.snapshot()["settings"], settings);
     drop(engine);
     let engine = Engine::new(data.path().join("data")).unwrap();
     assert_eq!(engine.snapshot()["settings"]["paths"], settings["paths"]);
-    assert_eq!(engine.snapshot()["settings"]["subscriptionUpdatePeriod"], 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn never_disables_scheduler_but_manual_refresh_still_checks_the_source() {
+async fn legacy_subscription_schedule_is_ignored_but_manual_refresh_still_checks_the_source() {
     let data = TempDir::new().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let source = format!("http://{}/playlist", listener.local_addr().unwrap());
@@ -96,9 +93,6 @@ async fn never_disables_scheduler_but_manual_refresh_still_checks_the_source() {
     });
     let directory = data.path().join("data");
     let engine = Engine::new(directory.clone()).unwrap();
-    engine
-        .dispatch(json!({"action":"settings","values":{"subscriptionUpdatePeriod":0}}))
-        .unwrap();
     let import = data.path().join("subscriptions.json");
     std::fs::write(&import, serde_json::to_vec(&json!({"json_schema_version":"1.0.0","items":[{"urlDesc":{"serviceName":"html","type":"playlist","url":source},"isSubscription":true}]})).unwrap()).unwrap();
     engine
@@ -106,13 +100,14 @@ async fn never_disables_scheduler_but_manual_refresh_still_checks_the_source() {
         .unwrap();
     let id = engine.snapshot()["subscriptions"][0]["id"].clone();
     drop(engine);
-    expire_subscription(&directory);
+    make_legacy_subscription_due(&directory);
     let engine = Engine::new(directory.clone()).unwrap();
+    assert!(engine.snapshot()["settings"].get("subscriptionUpdatePeriod").is_none());
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert_eq!(
         reads.load(Ordering::SeqCst),
         0,
-        "Never caused an automatic source request even though its interval was disabled"
+        "A saved schedule triggered an automatic request"
     );
     engine
         .dispatch(json!({"action":"subscriptions","command":"refresh","ids":[id.clone()]}))
@@ -135,21 +130,6 @@ async fn never_disables_scheduler_but_manual_refresh_still_checks_the_source() {
     })
     .await
     .expect("Manual refresh result was not recorded");
-    drop(engine);
-    expire_subscription(&directory);
-    let engine = Engine::new(directory).unwrap();
-    let previous_reads = reads.load(Ordering::SeqCst);
-    engine
-        .dispatch(json!({"action":"settings","values":{"subscriptionUpdatePeriod":60}}))
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while reads.load(Ordering::SeqCst) == previous_reads {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("A positive interval no longer performs automatic checks");
-    drop(engine);
     server.abort();
 }
 

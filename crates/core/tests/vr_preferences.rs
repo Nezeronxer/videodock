@@ -6,9 +6,6 @@ fn exact_vr_modes_persist_and_original_schema_round_trips_without_collapsing() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
     let mut engine = Engine::new(data.clone()).unwrap();
-    engine
-        .dispatch(json!({"action":"settings","values":{"subscriptionUpdatePeriod":0}}))
-        .unwrap();
     for (index, mode) in ["Any", "2D/360°", "3D/180°", "3D/360°", "None"]
         .into_iter()
         .enumerate()
@@ -49,9 +46,6 @@ fn old_database_selection_true_remains_any_vr_instead_of_becoming_3d() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
     let engine = Engine::new(data.clone()).unwrap();
-    engine
-        .dispatch(json!({"action":"settings","values":{"subscriptionUpdatePeriod":0}}))
-        .unwrap();
     let input = temp.path().join("legacy.json");
     std::fs::write(&input,serde_json::to_vec(&json!({"json_schema_version":"1.0.0","items":[{"urlDesc":{"serviceName":"html","type":"playlist","url":"http://127.0.0.1:9/legacy"},"isSubscription":true,"downloadPreferences":{"format":{"container":"MKV","video":{"dimension":"360"}}}}]})).unwrap()).unwrap();
     engine

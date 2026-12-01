@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QImage>
 #include <QImageReader>
+#include <QFont>
 #include <QDialogButtonBox>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -22,6 +23,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QWheelEvent>
 #include <QKeySequence>
 #include <QTest>
 #include <QScopeGuard>
@@ -98,6 +100,8 @@ public:
         lastAction = action;
         if (engineProcess.state() == QProcess::Running)
             return QString::fromUtf8(QJsonDocument(exchange(action)).toJson(QJsonDocument::Compact));
+        if (action["action"] == "account" && action["command"] == "login")
+            return QStringLiteral("{\"url\":\"http://127.0.0.1:9/sign-in\"}");
         if (action["action"] == "settings") {
             auto settings = state["settings"].toObject();
             const auto values = action["values"].toObject();
@@ -347,6 +351,18 @@ int main(int argc, char **argv) {
         invoke(intro, "open");
         check(intro->property("width").toInt() == window->width(), "Onboarding must fill the app instead of opening a small dialog");
         check(intro->property("step").toInt() == 0, "Onboarding must start on the first step");
+        auto *introSecondary = named(window, "onboardingSecondary");
+        auto *introSecondaryText = introSecondary->property("contentItem").value<QObject *>();
+        check(introSecondaryText != nullptr, "Onboarding secondary action has no label");
+        const auto introFont = introSecondary->property("font").value<QFont>();
+        auto enlargedIntroFont = introFont;
+        enlargedIntroFont.setPixelSize(24);
+        introSecondary->setProperty("font", enlargedIntroFont);
+        QTest::qWait(50);
+        check(introSecondaryText->property("implicitWidth").toReal() <= introSecondaryText->property("width").toReal(),
+              "Onboarding secondary action truncates its label");
+        introSecondary->setProperty("font", introFont);
+        QTest::qWait(50);
         auto *introPrimary = qobject_cast<QQuickItem *>(named(window, "onboardingPrimary"));
         const auto primaryPixel = (introPrimary->mapToScene(QPointF(8, introPrimary->height()/2)) * window->devicePixelRatio()).toPoint();
         check(window->grabWindow().pixelColor(primaryPixel) == paletteColor(window, "highlight"), "Onboarding primary action lost its accent background");
@@ -429,6 +445,8 @@ int main(int argc, char **argv) {
         check(named(window, "urlDialog")->property("visible").toBool(), "Non-URL clipboard did not open manual link entry");
         check(backend->lastAction["action"] != "parse", "Non-URL clipboard was dispatched to the engine");
         check(named(window, "clipboardBuffer")->property("text").toString().isEmpty(), "Hidden clipboard buffer retained private input");
+        QTest::keyClick(window, Qt::Key_A);
+        check(window->activeFocusItem() && window->activeFocusItem()->property("text").toString() == "a", "Manual link entry did not receive keyboard input");
         invoke(named(window, "urlDialog"), "close");
 
         QObject *countLabel = nullptr;
@@ -672,7 +690,20 @@ int main(int argc, char **argv) {
 
         auto *settings = named(window, "settingsDialog");
         click(window, named(window, "preferencesButton"));
+        check(!window->findChild<QObject *>("autoUpdate"), "Automatic update toggle is still in settings");
+        check(!window->findChild<QObject *>("subscriptionUpdatePeriodChoice"), "Subscription update schedule is still in settings");
         check(!named(window, "autoStart")->property("enabled").toBool(), "Unsupported autostart is offered in settings");
+        settings->setProperty("tab", 4);
+        QTest::qWait(150);
+        click(window, named(window, "youtubeAccountButton"));
+        check(backend->lastAction["action"] == "account" && backend->lastAction["command"] == "login",
+              "YouTube login button did not reach the backend");
+        check(!settings->property("visible").toBool(), "Settings dialog still covers the sign-in page");
+        check(evaluate("ui.browserVisible").toBool()
+            && named(window, "browserAddress")->property("text").toString() == "http://127.0.0.1:9/sign-in",
+              "YouTube login did not open its destination in the browser");
+        click(window, named(window, "hideBrowserButton"));
+        click(window, named(window, "preferencesButton"));
         settings->setProperty("tab", 1);
         QTest::qWait(150);
         QList<QQuickItem *> pending{qvariant_cast<QQuickItem *>(settings->property("contentItem"))};
@@ -764,6 +795,44 @@ int main(int argc, char **argv) {
                     check(backend->lastAction["filename"].toString().isEmpty(), "Opening manual download invented a filename before editing");
                     check(backend->lastAction["format"].toObject()["media_type"] == "video" && backend->lastAction["format"].toObject()["container"] == "Any", "Translated manual filter leaked into the download protocol");
                     check(backend->lastAction["action"] == "download" && backend->lastAction["format_id"] == "mp4-720", QStringLiteral("Selected format did not reach download action: ") + QString::fromUtf8(QJsonDocument(backend->lastAction).toJson(QJsonDocument::Compact)));
+                    auto longManual = backend->state["manual"].toObject();
+                    QJsonArray longFormats;
+                    for (int index = 0; index < 12; ++index)
+                        longFormats.append(QJsonObject{{"id", QString("format-%1").arg(index)}, {"media_type", "video"}, {"quality", QString("%1p").arg(2160 - index * 120)}, {"container", "mp4"}});
+                    longManual["formats"] = longFormats;
+                    backend->state["manual"] = longManual;
+                    backend->publish();
+                    invoke(dialog, "open");
+                    auto *formatView = qobject_cast<QQuickItem *>(named(window, "formatOptions"));
+                    const auto wheelPoint = formatView->mapToScene(QPointF(100, 30));
+                    for (int index = 0; index < 12; ++index) {
+                        QWheelEvent wheel(wheelPoint, window->mapToGlobal(wheelPoint.toPoint()), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                        QCoreApplication::sendEvent(window, &wheel);
+                        QTest::qWait(30);
+                    }
+                    QQuickItem *last = nullptr;
+                    std::function<void(QQuickItem *)> findLast = [&](QQuickItem *parent) {
+                        for (auto *item : parent->childItems()) {
+                            if (item->objectName() == "formatOption" && item->property("text").toString().contains("840p")) last = item;
+                            findLast(item);
+                        }
+                    };
+                    findLast(formatView);
+                    check(last != nullptr, "Last format option missing");
+                    QTest::qWait(700);
+                    const auto lastPoint = last->mapToScene(QPointF(last->width()/2, last->height()/2)).toPoint();
+                    check(lastPoint.y() >= 0 && lastPoint.y() < window->height(), "Wheel did not bring last format into view");
+                    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, lastPoint);
+                    QTest::qWait(150);
+                    check(dialog->property("selectedFormatId").toString() == "format-11", "Wheel and click did not select last format");
+                    capture(mode + "-manual-scroll");
+                    longManual["formats"] = QJsonArray{
+                        QJsonObject{{"id", "mp4"}, {"media_type", "video"}, {"quality", "1080p"}, {"container", "mp4"}},
+                        QJsonObject{{"id", "mp4-720"}, {"media_type", "video"}, {"quality", "720p"}, {"container", "mp4"}}
+                    };
+                    backend->state["manual"] = longManual;
+                    backend->publish();
+                    invoke(dialog, "close");
                     invoke(dialog, "open");
                     auto *manualPath = named(window, "manualPath");
                     manualPath->setProperty("text", "/tmp/out/renamed.mp4");
@@ -810,9 +879,18 @@ int main(int argc, char **argv) {
                     manual = videoManual;
                     manual["kind"] = "playlist";
                     manual["items"] = QJsonArray{QJsonObject{{"id", "one"}, {"title", "First item"}}, QJsonObject{{"id", "two"}, {"title", "Second item"}}};
+                    auto batchFormats = manual["formats"].toArray();
+                    batchFormats.append(QJsonObject{{"id", "webm-1080"}, {"media_type", "video"}, {"quality", "1080p"}, {"container", "webm"}});
+                    manual["formats"] = batchFormats;
                     backend->state["manual"] = manual;
                     backend->publish();
                     invoke(dialog, "open");
+                    auto *formatSlider = named(window, "formatSelector");
+                    check(formatSlider->property("to").toDouble() == 1.0, "Batch quality slider repeats identical resolutions");
+                    formatSlider->setProperty("value", 1.0);
+                    check(QMetaObject::invokeMethod(formatSlider, "moved"), "Cannot move batch quality slider");
+                    auto batchAction = QJsonObject::fromVariantMap(engine.newQObject(dialog).property("downloadAction").call().toVariant().toMap());
+                    check(batchAction["format"].toObject()["quality"] == "720p", "Batch quality selection changed download quality");
                     capture(mode + "-manual-batch");
                     invoke(dialog, "close");
                     const auto savedSettings = backend->state["settings"].toObject();
@@ -961,6 +1039,197 @@ int main(int argc, char **argv) {
             const QString driver = QString::fromLocal8Bit(argv[4]);
             backend->startEngine(driver, profile.path());
             backend->dispatch(QString::fromUtf8(QJsonDocument(QJsonObject{{"action", "settings"}, {"values", QJsonObject{{"path", profile.path() + "/downloads"}, {"smartMode", false}}}}).toJson()));
+            if (qEnvironmentVariableIsSet("VIDEODOCK_TEST_OPEN_FILM")) {
+                const bool unlabelledCommons = qEnvironmentVariableIsSet("VIDEODOCK_TEST_UNLABELLED_COMMONS");
+                const bool silentCommons = qEnvironmentVariableIsSet("VIDEODOCK_TEST_SILENT_COMMONS");
+                const bool conflictingDuration = qEnvironmentVariableIsSet("VIDEODOCK_TEST_CONFLICTING_DURATION");
+                const bool missingDuration = qEnvironmentVariableIsSet("VIDEODOCK_TEST_MISSING_DURATION");
+                const bool ogvFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_OGV_FILM");
+                const bool cleopatra = qEnvironmentVariableIsSet("VIDEODOCK_TEST_CLEOPATRA");
+                const bool sitaFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_SITA_FILM");
+                const bool commons = ogvFilm || silentCommons || unlabelledCommons || conflictingDuration || missingDuration || cleopatra || qEnvironmentVariableIsSet("VIDEODOCK_TEST_COMMONS_FILM");
+                const bool whiteSun = qEnvironmentVariableIsSet("VIDEODOCK_TEST_WHITE_SUN");
+                const bool fourParts = qEnvironmentVariableIsSet("VIDEODOCK_TEST_FOUR_PARTS");
+                const bool multipleEditions = qEnvironmentVariableIsSet("VIDEODOCK_TEST_MULTIPLE_EDITIONS");
+                const bool discoveredFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_DISCOVERED_FILM");
+                const bool discoveredSingle = qEnvironmentVariableIsSet("VIDEODOCK_TEST_DISCOVERED_SINGLE");
+                const bool linkedWithoutChannel = qEnvironmentVariableIsSet("VIDEODOCK_TEST_LINKED_NO_CHANNEL");
+                const bool mirrorFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_MIRROR_FILM");
+                const bool genitiveFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_GENITIVE_FILM");
+                const bool animatedFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_ANIMATED_FILM");
+                const bool secondsFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_SECONDS_FILM");
+                const bool shareAlikeFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_SHARE_ALIKE_FILM");
+                const bool shortFilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_SHORT_FILM");
+                const bool youtube = whiteSun || fourParts || multipleEditions || discoveredFilm || discoveredSingle || linkedWithoutChannel || mirrorFilm || genitiveFilm || qEnvironmentVariableIsSet("VIDEODOCK_TEST_YOUTUBE_FILM");
+                const bool mosfilm = qEnvironmentVariableIsSet("VIDEODOCK_TEST_MOSFILM");
+                const bool multipart = fourParts || multipleEditions || discoveredFilm || qEnvironmentVariableIsSet("VIDEODOCK_TEST_MULTIPART_FILM");
+                if (youtube || sitaFilm || conflictingDuration || missingDuration || cleopatra)
+                    backend->dispatch(QString::fromUtf8(QJsonDocument(QJsonObject{{"action", "settings"}, {"values", QJsonObject{{"proxyEnabled", true}, {"proxyType", "SOCKS5"}, {"proxyHost", "127.0.0.1"}, {"proxyPort", qEnvironmentVariableIntValue("VIDEODOCK_TEST_PROXY_PORT") > 0 ? qEnvironmentVariableIntValue("VIDEODOCK_TEST_PROXY_PORT") : 1080}}}}).toJson()));
+                QApplication::clipboard()->setText(sitaFilm ? "https://www.netflix.com/title/70113539" : silentCommons ? "https://www.kinopoisk.ru/film/202255/" : genitiveFilm ? "https://www.kinopoisk.ru/film/42667/" : shortFilm ? "https://www.kinopoisk.ru/film/183168/" : unlabelledCommons ? "https://www.kinopoisk.ru/film/43326/" : shareAlikeFilm ? "https://www.kinopoisk.ru/film/1363100/" : secondsFilm ? "https://www.netflix.com/title/70233161" : animatedFilm ? "https://www.kinopoisk.ru/film/81398/" : mirrorFilm ? "https://www.kinopoisk.ru/film/45275/" : linkedWithoutChannel ? "https://www.kinopoisk.ru/film/7660/" : discoveredSingle ? "https://www.kinopoisk.ru/film/46645/" : discoveredFilm ? "https://www.kinopoisk.ru/film/43498/" : multipleEditions ? "https://www.kinopoisk.ru/film/46047/" : fourParts ? "https://www.kinopoisk.ru/film/81482/" : whiteSun ? "https://www.netflix.com/title/60033362" : qEnvironmentVariableIsSet("VIDEODOCK_TEST_NETFLIX_FILM") ? "https://www.netflix.com/title/17017662" : multipart ? "https://www.kinopoisk.ru/film/46708/" : mosfilm ? "https://www.kinopoisk.ru/film/7724/" : youtube ? "https://www.kinopoisk.ru/film/1044407/" : commons ? "https://www.kinopoisk.ru/film/7338/" : "https://www.kinopoisk.ru/film/8370/");
+                if (conflictingDuration)
+                    QApplication::clipboard()->setText("https://www.kinopoisk.ru/film/15467/");
+                if (cleopatra)
+                    QApplication::clipboard()->setText("https://www.kinopoisk.ru/film/79483/");
+                if (missingDuration)
+                    QApplication::clipboard()->setText("https://www.kinopoisk.ru/film/79698/");
+                if (ogvFilm)
+                    QApplication::clipboard()->setText("https://www.kinopoisk.ru/film/91183/");
+                click(window, named(window, "pasteButton"));
+                QElapsedTimer timeout;
+                timeout.start();
+                while (backend->state["manual"].toObject()["state"] != "ready"
+                       && backend->state["manual"].toObject()["state"] != "error"
+                       && timeout.elapsed() < ((multipart || discoveredSingle || linkedWithoutChannel || mirrorFilm || genitiveFilm) ? 240000 : 45000))
+                    QTest::qWait(100);
+                const auto manual = backend->state["manual"].toObject();
+                if (manual["state"] != "ready")
+                    qWarning().noquote() << "Open film manual failure:" << QJsonDocument(manual).toJson(QJsonDocument::Compact);
+                check(manual["state"] == "ready", "Open film did not reach the manual dialog");
+                check(QString::fromUtf8(QJsonDocument(manual).toJson()).contains(youtube ? "YouTube" : commons ? "Wikimedia Commons" : "Internet Archive"),
+                    "Open film source is not identified");
+                if (missingDuration)
+                    check(QString::fromUtf8(QJsonDocument(manual).toJson()).contains(QString::fromUtf8("O Jovem Tataravô")),
+                        "Open film title was replaced by its catalog ID");
+                if (qEnvironmentVariableIsSet("VIDEODOCK_TEST_BLOCK_WIKIDATA_AFTER_PARSE")) {
+                    QFile marker(qEnvironmentVariable("VIDEODOCK_TEST_BLOCK_WIKIDATA_AFTER_PARSE"));
+                    check(marker.open(QIODevice::WriteOnly), "Cannot enable Wikidata block");
+                }
+                capture("real-engine-open-film");
+                if (qEnvironmentVariableIsSet("VIDEODOCK_TEST_OPEN_FILM_FULL")) {
+                    auto *dialog = named(window, "manualDownloadDialog");
+                    if (multipart) {
+                        const QList<double> expectedDurations = fourParts
+                            ? QList<double>{3822.0, 4273.0, 4096.0, 3966.0}
+                            : discoveredFilm ? QList<double>{4383.0, 3888.0}
+                            : multipleEditions ? QList<double>{5588.0, 6011.0}
+                            : QList<double>{4011.0, 4887.0};
+                        check(manual["items"].toArray().size() == expectedDurations.size(), "Multipart film has unexpected part count");
+                        if (multipleEditions || discoveredFilm) {
+                            const auto formats = engine.newQObject(dialog).property("batchFormats").toVariant().toList();
+                            int qualityIndex = -1;
+                            const auto quality = discoveredFilm ? QStringLiteral("480p") : QStringLiteral("720p");
+                            for (int index = 0; index < formats.size(); ++index)
+                                if (formats[index].toMap()["quality"].toString() == quality) qualityIndex = index;
+                            check(qualityIndex >= 0, "Expected multipart quality is unavailable");
+                            auto *slider = named(window, "formatSelector");
+                            slider->setProperty("value", qualityIndex);
+                            check(QMetaObject::invokeMethod(slider, "moved"), "Cannot select multipart quality");
+                        }
+                        click(window, named(window, "downloadButton"));
+                        QElapsedTimer download;
+                        download.start();
+                        QJsonArray parts;
+                        while (download.elapsed() < 10800000) {
+                            QTest::qWait(1000);
+                            const auto jobs = backend->state["jobs"].toArray();
+                            if (jobs.isEmpty()) continue;
+                            const auto group = jobs.first().toObject();
+                            check(group["state"] != "error", "Multipart film download failed");
+                            parts = group["items"].toArray();
+                            int complete = 0;
+                            for (const auto &value : parts) {
+                                const auto job = value.toObject();
+                                check(job["state"] != "error", "Multipart film download failed");
+                                if (job["state"] == "complete") complete++;
+                            }
+                            if (complete == expectedDurations.size()) break;
+                        }
+                        int checked = 0;
+                        for (const auto &value : parts) {
+                            const auto job = value.toObject();
+                            check(job["state"] == "complete", "Multipart film download incomplete");
+                            const auto path = job["path"].toString();
+                            check(QFileInfo(path).size() > 100000000, "Multipart film result too small");
+                            QProcess probe;
+                            probe.start("ffprobe", {"-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "json", path});
+                            check(probe.waitForFinished(30000) && probe.exitCode() == 0, "Multipart ffprobe failed");
+                            const auto info = QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
+                            bool video = false, audio = false;
+                            for (const auto &stream : info["streams"].toArray()) {
+                                video |= stream.toObject()["codec_type"] == "video";
+                                audio |= stream.toObject()["codec_type"] == "audio";
+                            }
+                            const auto duration = info["format"].toObject()["duration"].toString().toDouble();
+                            check(checked < expectedDurations.size(), "Unexpected multipart film part");
+                            const auto expected = expectedDurations[checked];
+                            check(video && audio && std::abs(duration - expected) < expected * 0.02, "Multipart film part incomplete");
+                            QProcess decoder;
+                            decoder.start("ffmpeg", {"-nostdin", "-v", "error", "-xerror", "-i", path, "-f", "null", "-"});
+                            check(decoder.waitForFinished(600000) && decoder.exitCode() == 0, "Multipart full decode failed");
+                            qInfo() << "Multipart GUI part PASS:" << checked + 1 << QFileInfo(path).size() << "duration" << duration;
+                            checked++;
+                        }
+                        check(checked == expectedDurations.size(), "Multipart GUI did not complete all parts");
+                        capture("real-engine-open-film-complete");
+                        return 0;
+                    }
+                    if (sitaFilm) {
+                        const auto formats = engine.newQObject(dialog).property("formats").toVariant().toList();
+                        QString id;
+                        for (const auto &format : formats)
+                            if (format.toMap()["quality"].toString() == "176p") {
+                                id = format.toMap()["id"].toString();
+                                break;
+                            }
+                        check(!id.isEmpty(), "176p Sita film quality is unavailable");
+                        dialog->setProperty("selectedFormatId", id);
+                    } else if (discoveredSingle || linkedWithoutChannel || mirrorFilm || genitiveFilm) {
+                        const auto formats = engine.newQObject(dialog).property("formats").toVariant().toList();
+                        QString id;
+                        for (const auto &format : formats)
+                            if (format.toMap()["quality"].toString() == "480p") {
+                                id = format.toMap()["id"].toString();
+                                break;
+                            }
+                        check(!id.isEmpty(), "480p single film quality is unavailable");
+                        dialog->setProperty("selectedFormatId", id);
+                    } else if (!youtube) dialog->setProperty("selectedFormatId", commons ? "commons-0" : (sitaFilm || animatedFilm || secondsFilm || shareAlikeFilm || shortFilm) ? "archive-0" : "archive-16");
+                    click(window, named(window, "downloadButton"));
+                    QElapsedTimer download;
+                    download.start();
+                    QJsonObject job;
+                    qint64 lastReport = -300000;
+                    while (download.elapsed() < 10800000) {
+                        QTest::qWait(1000);
+                        const auto jobs = backend->state["jobs"].toArray();
+                        if (jobs.isEmpty()) continue;
+                        job = jobs.first().toObject();
+                        const auto state = job["state"].toString();
+                        if (download.elapsed() - lastReport >= 300000) {
+                            qInfo() << "Open film GUI state:" << state << "bytes:" << job["downloaded"].toDouble();
+                            lastReport = download.elapsed();
+                        }
+                        if (state == "error")
+                            qWarning().noquote() << "Open film GUI failure:" << QJsonDocument(job).toJson(QJsonDocument::Compact);
+                        check(state != "error", "Open film GUI download failed");
+                        if (state == "complete") break;
+                    }
+                    check(job["state"] == "complete", "Open film GUI download timed out");
+                    const auto path = job["path"].toString();
+                    check(QFileInfo(path).size() > (silentCommons ? 1000000 : 100000000), "Open film GUI result is too small");
+                    capture("real-engine-open-film-complete");
+                    QProcess probe;
+                    probe.start("ffprobe", {"-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "json", path});
+                    check(probe.waitForFinished(30000) && probe.exitCode() == 0, "Open film GUI ffprobe failed");
+                    const auto info = QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
+                    bool video = false, audio = false;
+                    for (const auto &stream : info["streams"].toArray()) {
+                        video |= stream.toObject()["codec_type"] == "video";
+                        audio |= stream.toObject()["codec_type"] == "audio";
+                    }
+                    const auto duration = info["format"].toObject()["duration"].toString().toDouble();
+                    const double expectedDuration = ogvFilm ? 5006.0 : missingDuration ? 4655.0 : cleopatra ? 5231.0 : conflictingDuration ? 6728.0 : sitaFilm ? 4920.0 : silentCommons ? 360.0 : genitiveFilm ? 5726.0 : shortFilm ? 1018.0 : unlabelledCommons ? 4614.0 : shareAlikeFilm ? 5707.0 : secondsFilm ? 3646.0 : animatedFilm ? 4360.0 : mirrorFilm ? 6408.0 : linkedWithoutChannel ? 5779.0 : discoveredSingle ? 5327.0 : whiteSun ? 4821.0 : mosfilm ? 5551.0 : youtube ? 6840.0 : commons ? 4500.0 : 5760.0;
+                    check(video && ((silentCommons || cleopatra) ? !audio : audio) && std::abs(duration - expectedDuration) < expectedDuration * 0.02, "Open film GUI result is incomplete");
+                    QProcess decoder;
+                    decoder.start("ffmpeg", {"-nostdin", "-v", "error", "-xerror", "-i", path, "-f", "null", "-"});
+                    check(decoder.waitForFinished(600000) && decoder.exitCode() == 0, "Open film GUI full decode failed");
+                    qInfo() << "Open film GUI PASS:" << QFileInfo(path).size() << "bytes duration" << duration;
+                    return 0;
+                }
+                invoke(named(window, "manualDownloadDialog"), "close");
+                if (missingDuration)
+                    return 0;
+            }
             check(backend->state["settings"].toObject()["theme"] == "dark", "Real Engine theme default differs");
             openAppearance();
             click(window, named(window, "theme-light"));

@@ -95,17 +95,6 @@ ApplicationWindow {
                 return (value / 125) + " kbps";
             return value + " B/s";
         }
-        if (key === "subscriptionUpdatePeriod" && typeof value === "number")
-            return ({
-                    300: "5 min",
-                    900: "15 min",
-                    1800: "30 min",
-                    3600: "1 hour",
-                    10800: "3 hours",
-                    21600: "6 hours",
-                    43200: "12 hours",
-                    86400: "1 day"
-                })[value] || String(value);
         return String(value === undefined ? "" : value);
     }
     function platformIcon(url) {
@@ -150,11 +139,7 @@ ApplicationWindow {
             video: qsTr("Video"), audio: qsTr("Audio"), playlist: qsTr("Playlist"), channel: qsTr("Channel"), Best: qsTr("Best"),
             Any: qsTr("Any"), Unlimited: qsTr("Unlimited"), en: "English", ru: "Русский",
             Original: qsTr("Original"), unknown: qsTr("Unknown"), Default: qsTr("Default"),
-            Maximum: qsTr("Highest"),
-            "5 min": qsTr("Every 5 minutes"), "15 min": qsTr("Every 15 minutes"),
-            "30 min": qsTr("Every 30 minutes"), "1 hour": qsTr("Every hour"),
-            "3 hours": qsTr("Every 3 hours"), "6 hours": qsTr("Every 6 hours"),
-            "12 hours": qsTr("Every 12 hours"), "1 day": qsTr("Every day")
+            Maximum: qsTr("Highest")
         })[value] || value;
     }
     function send(action) {
@@ -860,6 +845,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: 620
         standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: urlInput.forceActiveFocus()
         onAccepted: window.parse(urlInput.text)
 
         TextField {

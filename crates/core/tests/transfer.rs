@@ -7,6 +7,82 @@ use tokio_util::sync::CancellationToken;
 use videodock_core::transfer::{Limiter, download};
 
 #[tokio::test]
+async fn interrupted_file_is_not_complete_when_server_shrinks() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/media", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for response in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc",
+            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nContent-Range: bytes */3\r\nConnection: close\r\n\r\n",
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("media.part");
+    let result = download(
+        &reqwest::Client::new(),
+        &url,
+        &BTreeMap::new(),
+        &path,
+        &CancellationToken::new(),
+        &Limiter::new(0),
+        Arc::new(|_| {}),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "a shortened file cannot be marked complete"
+    );
+    assert_eq!(tokio::fs::read(path).await.unwrap(), b"abc");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_body_resumes_with_validated_range() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/media", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for attempt in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut chunk = [0; 1024];
+                let count = socket.read(&mut chunk).await.unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&chunk[..count]);
+            }
+            if attempt == 0 {
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"stable\"\r\nConnection: close\r\n\r\nabc").await.unwrap();
+            } else {
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(request.contains("range: bytes=3-"));
+                assert!(request.contains("if-range: \"stable\""));
+                socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nETag: \"stable\"\r\nConnection: close\r\n\r\ndef").await.unwrap();
+            }
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("media.part");
+    download(
+        &reqwest::Client::new(),
+        &url,
+        &BTreeMap::new(),
+        &path,
+        &CancellationToken::new(),
+        &Limiter::new(0),
+        Arc::new(|_| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tokio::fs::read(path).await.unwrap(), b"abcdef");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn stale_resume_restarts_once_without_appending_or_destroying_on_denial() {
     for next_status in [200, 401, 403, 416] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -478,7 +554,7 @@ async fn a_truncated_chunk_is_never_marked_complete_or_skipped() {
         .await
         .is_err()
     );
-    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(requests.lock().unwrap().len(), 4);
     assert!(tokio::fs::metadata(path).await.unwrap().len() < (CHUNK_SIZE as u64));
     server.abort();
 }

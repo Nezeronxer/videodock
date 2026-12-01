@@ -1,6 +1,7 @@
 #include "platform.h"
 #include <QCoreApplication>
 #include <QApplication>
+#include <QMessageBox>
 #include <QDir>
 #include <QStandardPaths>
 #include <QLocale>
@@ -32,6 +33,21 @@ std::unique_ptr<QGuiApplication> create_application() {
     auto application = std::make_unique<QApplication>(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("videodock"));
     return application;
+}
+
+void show_installation_error(const QString &details) {
+    auto application = create_application();
+    const bool russian = QLocale::system().name().startsWith(QStringLiteral("ru"));
+    if (russian) install_translation(QStringLiteral("ru"));
+    QMessageBox box(QMessageBox::Critical, QStringLiteral("VideoDock"),
+                    russian ? QStringLiteral("Установка VideoDock не завершена.")
+                            : QStringLiteral("The VideoDock installation is incomplete."));
+    box.setInformativeText(russian
+        ? QStringLiteral("Приложение не откроет данные до восстановления. Не удаляйте оставшиеся файлы установки.")
+        : QStringLiteral("The application will not open your data until recovery. Do not delete the remaining installation files."));
+    box.setDetailedText(details);
+    box.setStandardButtons(QMessageBox::Ok);
+    box.exec();
 }
 
 QString application_data_directory() {

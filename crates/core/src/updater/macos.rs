@@ -32,6 +32,15 @@ struct Handoff {
     update: Update,
     parent: u32,
 }
+#[derive(Serialize, Deserialize)]
+struct ProfileSnapshot {
+    files: [bool; PROFILE_FILES.len()],
+    browser: bool,
+    staging: bool,
+    staging_complete: bool,
+    profile_complete: bool,
+    sha256: String,
+}
 fn output(command: &mut Command) -> Result<String> {
     let mut child = command
         .stdout(Stdio::piped())
@@ -187,7 +196,12 @@ fn read_handoff(stage: &Path) -> Result<Handoff> {
     );
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
+pub(super) fn automatic_updates_supported() -> bool {
+    // Keep disabled until interrupted bundle transactions have an independent recovery path.
+    false
+}
 pub fn install_on_exit(archive: &Path, update: &Update, profile: &Path) -> Result<()> {
+    ensure!(automatic_updates_supported(), "Автоматическая установка macOS временно отключена до проверки восстановления");
     stage_and_handoff(&bundle()?, archive, update, profile, std::process::id())
 }
 fn stage_and_handoff(
@@ -312,25 +326,26 @@ fn copy_browser(
     count: &mut usize,
     bytes: &mut u64,
     depth: usize,
+    browser: bool,
 ) -> Result<()> {
-    if transient_browser_artifact(source) {
+    if browser && transient_browser_artifact(source) {
         return Ok(());
     }
     *count += 1;
     ensure!(
         *count <= 100_000 && depth <= 128,
-        "Слишком большой профиль браузера"
+        "Слишком большой каталог профиля"
     );
     let info = fs::symlink_metadata(source)?;
     ensure!(
         info.uid() == unsafe { libc::geteuid() },
-        "Профиль браузера принадлежит другому пользователю"
+        "Каталог профиля принадлежит другому пользователю"
     );
     if info.file_type().is_symlink() {
         let target = source.canonicalize()?;
         ensure!(
             target.starts_with(root),
-            "Ссылка выходит за пределы профиля браузера"
+            "Ссылка выходит за пределы каталога профиля"
         );
         // Relative links still resolve inside the snapshot when the install volume differs.
         let mut relative = PathBuf::new();
@@ -358,28 +373,108 @@ fn copy_browser(
                 count,
                 bytes,
                 depth + 1,
+                browser,
             )?;
         }
         fs::set_permissions(destination, info.permissions())?;
     } else {
         ensure!(
             info.is_file(),
-            "Неизвестный специальный файл профиля браузера"
+            "Неизвестный специальный файл каталога профиля"
         );
         *bytes = bytes
             .checked_add(info.len())
             .context("Размер профиля переполнен")?;
         ensure!(
             *bytes <= 16 * 1024 * 1024 * 1024,
-            "Профиль браузера превышает 16 GiB"
+            "Каталог профиля превышает 16 GiB"
         );
         fs::copy(source, destination)?;
     }
     Ok(())
 }
-fn snapshot_profile(stage: &Path, profile: &Path) -> Result<()> {
+pub(super) fn snapshot_digest(root: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+
+    fn visit(root: &Path, path: &Path, digest: &mut Sha256, count: &mut usize, depth: usize, buffer: &mut [u8]) -> Result<()> {
+        *count += 1;
+        ensure!(*count <= 100_005 && depth <= 130, "Слишком большой снимок профиля");
+        let info = fs::symlink_metadata(path)?;
+        ensure!(info.uid() == unsafe { libc::geteuid() }, "Чужой файл снимка профиля");
+        let relative = path.strip_prefix(root)?.as_os_str().as_bytes();
+        digest.update((relative.len() as u64).to_le_bytes());
+        digest.update(relative);
+        digest.update((info.mode() & 0o7777).to_le_bytes());
+        if info.file_type().is_symlink() {
+            digest.update(b"L");
+            let target = fs::read_link(path)?;
+            let target = target.as_os_str().as_bytes();
+            digest.update((target.len() as u64).to_le_bytes());
+            digest.update(target);
+        } else if info.is_dir() {
+            digest.update(b"D");
+            let mut entries = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort_by(|a, b| a.file_name().as_bytes().cmp(b.file_name().as_bytes()));
+            for entry in entries {
+                visit(root, &entry.path(), digest, count, depth + 1, buffer)?;
+            }
+        } else {
+            ensure!(info.is_file(), "Неизвестный файл снимка профиля");
+            digest.update(b"F");
+            digest.update(info.len().to_le_bytes());
+            let mut file = fs::File::open(path)?;
+            let mut total = 0u64;
+            loop {
+                let size = file.read(buffer)?;
+                if size == 0 { break; }
+                total = total.checked_add(size as u64).context("Размер снимка переполнен")?;
+                digest.update(&buffer[..size]);
+            }
+            ensure!(total == info.len(), "Файл снимка изменился при проверке");
+        }
+        Ok(())
+    }
+
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    visit(root, root, &mut digest, &mut 0, 0, &mut buffer)?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+#[cfg(target_os = "linux")]
+fn sync_snapshot(path: &Path) -> Result<()> {
+    let info = fs::symlink_metadata(path)?;
+    if info.file_type().is_symlink() {
+        return Ok(());
+    }
+    if info.is_dir() {
+        for entry in fs::read_dir(path)? {
+            sync_snapshot(&entry?.path())?;
+        }
+    } else {
+        ensure!(info.is_file(), "Неизвестный файл снимка профиля");
+    }
+    fs::File::open(path)?.sync_all()?;
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+pub(super) fn export_install_tree(source: &Path, destination: &Path) -> Result<()> {
+    copy_browser(source, destination, source, &mut 0, &mut 0, 0, false)?;
+    sync_snapshot(destination)
+}
+pub(super) fn snapshot_profile(stage: &Path, profile: &Path) -> Result<()> {
+    ensure!(!stage.canonicalize()?.starts_with(profile.canonicalize()?),
+        "Каталог снимка находится внутри профиля");
     fs::create_dir(stage.join("profile"))?;
-    for name in PROFILE_FILES {
+    let mut manifest = ProfileSnapshot {
+        files: [false; PROFILE_FILES.len()],
+        browser: false,
+        staging: false,
+        staging_complete: true,
+        profile_complete: true,
+        sha256: String::new(),
+    };
+    for (index, name) in PROFILE_FILES.into_iter().enumerate() {
         let source = profile.join(name);
         match fs::symlink_metadata(&source) {
             Ok(info) => {
@@ -390,29 +485,59 @@ fn snapshot_profile(stage: &Path, profile: &Path) -> Result<()> {
                     "Небезопасный файл профиля"
                 );
                 fs::copy(source, stage.join("profile").join(name))?;
+                manifest.files[index] = true;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
     }
-    let browser = profile.join("browser");
-    match fs::symlink_metadata(&browser) {
-        Ok(info) => {
-            ensure!(
-                info.is_dir() && !info.file_type().is_symlink(),
-                "Небезопасная папка браузера"
-            );
-            copy_browser(
-                &browser,
-                &stage.join("profile/browser"),
-                &browser,
-                &mut 0,
-                &mut 0,
-                0,
-            )?;
+    for (name, present) in [("browser", &mut manifest.browser), ("staging", &mut manifest.staging)] {
+        let source = profile.join(name);
+        match fs::symlink_metadata(&source) {
+            Ok(info) => {
+                ensure!(
+                    info.is_dir() && !info.file_type().is_symlink(),
+                    "Небезопасная папка профиля"
+                );
+                copy_browser(
+                    &source,
+                    &stage.join("profile").join(name),
+                    &source,
+                    &mut 0,
+                    &mut 0,
+                    0,
+                    name == "browser",
+                )?;
+                *present = true;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    }
+    let mut count = 0;
+    let mut bytes = 0;
+    for entry in fs::read_dir(profile)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if PROFILE_FILES.iter().any(|known| name == *known)
+            || ["browser", "staging", "state.lock", "updates"].iter().any(|known| name == *known)
+        {
+            continue;
+        }
+        copy_browser(&entry.path(), &stage.join("profile").join(&name), profile,
+            &mut count, &mut bytes, 0, false)?;
+    }
+    manifest.sha256 = snapshot_digest(&stage.join("profile"))?;
+    let mut manifest_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stage.join("profile-manifest.json"))?;
+    serde_json::to_writer(&mut manifest_file, &manifest)?;
+    manifest_file.sync_all()?;
+    #[cfg(target_os = "linux")]
+    {
+        sync_snapshot(&stage.join("profile"))?;
+        fs::File::open(stage)?.sync_all()?;
     }
     Ok(())
 }
@@ -423,12 +548,109 @@ fn profile_entry_exists(path: &Path) -> Result<bool> {
         Err(error) => Err(error.into()),
     }
 }
-fn restore_profile(stage: &Path, profile: &Path) -> Result<()> {
+fn validated_profile_snapshot(stage: &Path) -> Result<ProfileSnapshot> {
+    let manifest_path = stage.join("profile-manifest.json");
+    let manifest_info = fs::symlink_metadata(&manifest_path)?;
+    ensure!(
+        manifest_info.is_file()
+            && !manifest_info.file_type().is_symlink()
+            && manifest_info.uid() == unsafe { libc::geteuid() }
+            && manifest_info.len() <= 4096,
+        "Небезопасное описание снимка профиля"
+    );
+    let manifest: ProfileSnapshot = serde_json::from_slice(&fs::read(manifest_path)?)?;
+    ensure!(manifest.staging_complete, "Снимок частичных загрузок неполон");
+    ensure!(manifest.profile_complete, "Снимок дополнительных файлов профиля неполон");
+    let snapshot = stage.join("profile");
+    let snapshot_info = fs::symlink_metadata(&snapshot)?;
+    ensure!(
+        snapshot_info.is_dir()
+            && !snapshot_info.file_type().is_symlink()
+            && snapshot_info.uid() == unsafe { libc::geteuid() },
+        "Небезопасный снимок профиля"
+    );
+    for (index, name) in PROFILE_FILES.into_iter().enumerate() {
+        let entry = snapshot.join(name);
+        match fs::symlink_metadata(entry) {
+            Ok(info) => ensure!(
+                manifest.files[index]
+                    && info.is_file()
+                    && !info.file_type().is_symlink()
+                    && info.uid() == unsafe { libc::geteuid() },
+                "Снимок профиля неполон или повреждён"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !manifest.files[index] => {}
+            Err(error) => return Err(error).context("Снимок профиля неполон"),
+        }
+    }
+    for (name, present) in [("browser", manifest.browser), ("staging", manifest.staging)] {
+        match fs::symlink_metadata(snapshot.join(name)) {
+            Ok(info) => ensure!(
+                present
+                    && info.is_dir()
+                    && !info.file_type().is_symlink()
+                    && info.uid() == unsafe { libc::geteuid() },
+                "Снимок каталога профиля неполон или повреждён"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !present => {}
+            Err(error) => return Err(error).context("Снимок каталога профиля неполон"),
+        }
+    }
+    ensure!(
+        snapshot_digest(&snapshot)? == manifest.sha256,
+        "Снимок профиля повреждён"
+    );
+    Ok(manifest)
+}
+#[cfg(target_os = "linux")]
+pub(super) fn export_profile_snapshot(stage: &Path, destination: &Path) -> Result<()> {
+    let snapshot = validated_profile_snapshot(stage)?;
+    fs::create_dir(destination)?;
+    fs::set_permissions(destination, fs::Permissions::from_mode(0o700))?;
+    for (index, name) in PROFILE_FILES.into_iter().enumerate() {
+        if snapshot.files[index] {
+            fs::copy(stage.join("profile").join(name), destination.join(name))?;
+        }
+    }
+    for (name, present) in [("browser", snapshot.browser), ("staging", snapshot.staging)] {
+        if present {
+            let source = stage.join("profile").join(name);
+            copy_browser(&source, &destination.join(name), &source, &mut 0, &mut 0, 0, name == "browser")?;
+        }
+    }
+    let source_root = stage.join("profile");
+    let mut count = 0;
+    let mut bytes = 0;
+    for entry in fs::read_dir(&source_root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if PROFILE_FILES.iter().any(|known| name == *known)
+            || ["browser", "staging"].iter().any(|known| name == *known)
+        {
+            continue;
+        }
+        copy_browser(&entry.path(), &destination.join(&name), &source_root,
+            &mut count, &mut bytes, 0, false)?;
+    }
+    sync_snapshot(destination)?;
+    Ok(())
+}
+pub(super) fn profile_matches_snapshot(stage: &Path, profile: &Path) -> Result<bool> {
+    let original = validated_profile_snapshot(stage)?;
+    let temporary = tempfile::Builder::new().prefix(".comparison-").tempdir_in(stage)?;
+    snapshot_profile(temporary.path(), profile)?;
+    let current = validated_profile_snapshot(temporary.path())?;
+    Ok(original.sha256 == current.sha256)
+}
+#[cfg(test)]
+fn prepare_profile_restore(stage: &Path, profile: &Path) -> Result<PathBuf> {
+    validated_profile_snapshot(stage)?;
     // Keep migrated browser data on its own filesystem; never traverse download paths.
     let recovery = tempfile::Builder::new()
         .prefix(".videodock-profile-recovery-")
-        .tempdir_in(profile)?
-        .keep();
+        .tempdir_in(profile)?;
+    fs::set_permissions(recovery.path(), fs::Permissions::from_mode(0o700))?;
+    let recovery = recovery.keep();
     let browser = stage.join("profile/browser");
     if browser.exists() {
         copy_browser(
@@ -438,8 +660,29 @@ fn restore_profile(stage: &Path, profile: &Path) -> Result<()> {
             &mut 0,
             &mut 0,
             0,
+            true,
         )?;
     }
+    for name in PROFILE_FILES {
+        let destination = profile.join(name);
+        let source = stage.join("profile").join(name);
+        if source.exists() {
+            fs::copy(source, recovery.join(name))?;
+            if profile_entry_exists(&destination)? {
+                let info = fs::symlink_metadata(&destination)?;
+                ensure!(
+                    info.is_file() && info.uid() == unsafe { libc::geteuid() },
+                    "Небезопасный файл профиля"
+                );
+                fs::copy(&destination, recovery.join(format!("migrated-{name}")))?;
+            }
+        }
+    }
+    Ok(recovery)
+}
+#[cfg(test)]
+fn finish_profile_restore(stage: &Path, profile: &Path, recovery: &Path) -> Result<()> {
+    let browser = stage.join("profile/browser");
     if profile_entry_exists(&profile.join("browser"))? {
         fs::rename(profile.join("browser"), recovery.join("migrated-browser"))?;
     }
@@ -455,12 +698,62 @@ fn restore_profile(stage: &Path, profile: &Path) -> Result<()> {
         let destination = profile.join(name);
         let source = stage.join("profile").join(name);
         if source.exists() {
-            let restored = recovery.join(name);
-            fs::copy(source, &restored)?;
-            fs::rename(restored, destination)?;
+            fs::rename(recovery.join(name), destination)?;
         } else if profile_entry_exists(&destination)? {
             fs::rename(destination, recovery.join(format!("migrated-{name}")))?;
         }
+    }
+    Ok(())
+}
+#[cfg(test)]
+fn restore_profile(stage: &Path, profile: &Path) -> Result<()> {
+    let recovery = prepare_profile_restore(stage, profile)?;
+    finish_profile_restore(stage, profile, &recovery)
+}
+fn exchange_bundles(first: &Path, second: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let first = std::ffi::CString::new(first.as_os_str().as_bytes())?;
+    let second = std::ffi::CString::new(second.as_os_str().as_bytes())?;
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(first.as_ptr(), second.as_ptr(), libc::RENAME_SWAP) };
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::renameat2(libc::AT_FDCWD, first.as_ptr(), libc::AT_FDCWD, second.as_ptr(), libc::RENAME_EXCHANGE)
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    anyhow::bail!("Атомарная замена пакетов не поддерживается");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if result != 0 {
+        return Err(std::io::Error::last_os_error()).context("Не удалось атомарно заменить приложение");
+    }
+    Ok(())
+}
+fn rollback(stage: &Path, current: &Path, profile: &Path) -> Result<()> {
+    let _profile_lease = crate::engine::lock_profile(profile)
+        .context("Профиль занят; приложение и резервная копия не изменены")?;
+    let candidate = stage.join("VideoDock.app");
+    ensure!(!profile_entry_exists(&candidate)?, "Путь резервного пакета уже занят");
+    ensure!(
+        profile_matches_snapshot(stage, profile)?,
+        "Профиль изменился; автоматический откат остановлен, текущие данные и резервная копия сохранены"
+    );
+    let previous = stage.join("previous.app");
+    exchange_bundles(current, &previous)?;
+    fs::rename(&previous, &candidate)
+        .context("Исходное приложение восстановлено; новый пакет сохранён как previous.app")?;
+    Ok(())
+}
+fn replace_bundle(stage: &Path, current: &Path) -> Result<()> {
+    let candidate = stage.join("VideoDock.app");
+    let backup = stage.join("previous.app");
+    ensure!(!profile_entry_exists(&backup)?, "Путь резервного пакета уже занят");
+    exchange_bundles(current, &candidate)?;
+    if let Err(error) = fs::rename(&candidate, &backup) {
+        exchange_bundles(current, &candidate).with_context(|| format!(
+            "Не удалось сохранить backup ({error}) и вернуть исходный пакет; новый пакет находится по штатному пути, исходный сохранён в {}",
+            candidate.display()
+        ))?;
+        return Err(error).context("Не удалось сохранить backup; исходное приложение возвращено");
     }
     Ok(())
 }
@@ -491,12 +784,7 @@ fn apply(stage: &Path, handoff: &Handoff) -> Result<()> {
     let profile_lease = crate::engine::lock_profile(&handoff.profile)?;
     snapshot_profile(stage, &handoff.profile)?;
     println!("Verified staged bundle; replacing application");
-    let backup = stage.join("previous.app");
-    fs::rename(current, &backup).context("Нет прав на замену приложения")?;
-    if let Err(error) = fs::rename(&candidate, current) {
-        fs::rename(&backup, current).context("Не удалось вернуть исходный пакет")?;
-        return Err(error.into());
-    }
+    replace_bundle(stage, current)?;
     drop(profile_lease);
     let mut child = None;
     let startup = (|| -> Result<()> {
@@ -545,12 +833,7 @@ fn apply(stage: &Path, handoff: &Handoff) -> Result<()> {
                 .wait()
                 .context("Не удалось остановить обновлённый процесс")?;
         }
-        fs::rename(current, &candidate).context("Не удалось убрать неработающий пакет")?;
-        fs::rename(&backup, current).context("Не удалось вернуть исходное приложение")?;
-        let _profile_lease = crate::engine::lock_profile(&handoff.profile).context(
-            "Исходное приложение возвращено, резервная копия занятого профиля сохранена",
-        )?;
-        restore_profile(stage, &handoff.profile)?;
+        rollback(stage, current, &handoff.profile)?;
         return Err(error.context("Обновление отменено; исходный пакет и профиль восстановлены"));
     }
     println!("Updated GUI acknowledged startup");
@@ -558,6 +841,7 @@ fn apply(stage: &Path, handoff: &Handoff) -> Result<()> {
     Ok(())
 }
 pub fn apply_update_helper(args: &[OsString]) -> Result<()> {
+    ensure!(automatic_updates_supported(), "Автоматическая установка macOS временно отключена до проверки восстановления");
     ensure!(args.len() == 1, "Некорректный вызов установщика");
     let stage = PathBuf::from(&args[0]);
     let handoff = read_handoff(&stage)?;
@@ -587,6 +871,244 @@ pub fn acknowledge_launch() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snapshot_refuses_destination_inside_source_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        fs::write(root.path().join("state.sqlite"), b"history").unwrap();
+        assert!(snapshot_profile(&stage, root.path()).is_err());
+        assert!(!stage.join("profile").exists());
+        assert_eq!(fs::read(root.path().join("state.sqlite")).unwrap(), b"history");
+    }
+    #[test]
+    fn legacy_snapshot_without_complete_profile_marker_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let profile = root.path().join("profile");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(profile.join("state.sqlite"), b"history").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        let path = stage.join("profile-manifest.json");
+        let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest.as_object_mut().unwrap().remove("profile_complete");
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert!(profile_matches_snapshot(&stage, &profile).is_err());
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"history");
+    }
+    #[test]
+    fn snapshot_tracks_and_exports_additional_profile_files() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let profile = root.path().join("profile");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir_all(profile.join("extra/nested")).unwrap();
+        fs::create_dir(profile.join("updates")).unwrap();
+        fs::write(profile.join("extra/nested/user.dat"), b"original").unwrap();
+        fs::write(profile.join("state.lock"), b"lock").unwrap();
+        fs::write(profile.join("updates/cache"), b"cache").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        assert_eq!(fs::read(stage.join("profile/extra/nested/user.dat")).unwrap(), b"original");
+        assert!(!stage.join("profile/state.lock").exists());
+        assert!(!stage.join("profile/updates").exists());
+        assert!(profile_matches_snapshot(&stage, &profile).unwrap());
+        #[cfg(target_os = "linux")]
+        {
+            let export = root.path().join("export");
+            export_profile_snapshot(&stage, &export).unwrap();
+            assert_eq!(fs::read(export.join("extra/nested/user.dat")).unwrap(), b"original");
+        }
+        fs::write(profile.join("extra/nested/user.dat"), b"changed").unwrap();
+        assert!(!profile_matches_snapshot(&stage, &profile).unwrap());
+    }
+    #[test]
+    fn macos_automatic_installation_refuses_before_filesystem_operations() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        let update = Update {
+            version: "999.0.0".into(),
+            url: "https://example.invalid/update".into(),
+            sha256: "0".repeat(64),
+            bytes: 1,
+        };
+        let install = install_on_exit(&missing, &update, &missing).unwrap_err().to_string();
+        let helper = apply_update_helper(&[]).unwrap_err().to_string();
+        assert!(install.contains("временно отключена"), "{install}");
+        assert!(helper.contains("временно отключена"), "{helper}");
+        assert!(!missing.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+    #[test]
+    fn staging_files_named_like_browser_locks_are_preserved_and_compared() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let profile = root.path().join("profile");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir_all(profile.join("staging/job")).unwrap();
+        fs::create_dir(profile.join("browser")).unwrap();
+        fs::write(profile.join("staging/job/LOCK"), b"partial data").unwrap();
+        fs::write(profile.join("staging/job/SingletonSocket"), b"other data").unwrap();
+        fs::write(profile.join("browser/LOCK"), b"browser lock").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        assert_eq!(fs::read(stage.join("profile/staging/job/LOCK")).unwrap(), b"partial data");
+        assert_eq!(fs::read(stage.join("profile/staging/job/SingletonSocket")).unwrap(), b"other data");
+        assert!(!stage.join("profile/browser/LOCK").exists());
+        assert!(profile_matches_snapshot(&stage, &profile).unwrap());
+        fs::write(profile.join("staging/job/LOCK"), b"changed").unwrap();
+        assert!(!profile_matches_snapshot(&stage, &profile).unwrap());
+        #[cfg(target_os = "linux")]
+        {
+            let export = root.path().join("export");
+            export_profile_snapshot(&stage, &export).unwrap();
+            assert_eq!(fs::read(export.join("staging/job/LOCK")).unwrap(), b"partial data");
+        }
+    }
+
+    #[test]
+    fn rollback_keeps_unchanged_profile_files_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let profile = root.path().join("profile");
+        fs::create_dir_all(stage.join("previous.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir_all(profile.join("browser")).unwrap();
+        fs::create_dir_all(profile.join("staging/job")).unwrap();
+        fs::write(stage.join("previous.app/version"), b"old").unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("state.sqlite"), b"history").unwrap();
+        fs::write(profile.join("browser/cookies"), b"cookies").unwrap();
+        fs::write(profile.join("staging/job/partial"), b"partial").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        let paths = [
+            profile.join("state.sqlite"),
+            profile.join("browser"),
+            profile.join("browser/cookies"),
+            profile.join("staging/job/partial"),
+        ];
+        let inodes: Vec<_> = paths.iter().map(|path| fs::metadata(path).unwrap().ino()).collect();
+
+        rollback(&stage, &current, &profile).unwrap();
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"old");
+        assert_eq!(fs::read(stage.join("VideoDock.app/version")).unwrap(), b"new");
+        assert_eq!(
+            paths.iter().map(|path| fs::metadata(path).unwrap().ino()).collect::<Vec<_>>(),
+            inodes
+        );
+    }
+
+    #[test]
+    fn rollback_refuses_changed_partial_download() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let profile = root.path().join("profile");
+        fs::create_dir_all(stage.join("previous.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir_all(profile.join("staging/job")).unwrap();
+        fs::write(stage.join("previous.app/version"), b"old").unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("staging/job/partial"), b"old partial").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        assert!(profile_matches_snapshot(&stage, &profile).unwrap());
+        #[cfg(target_os = "linux")]
+        {
+            let export = root.path().join("export");
+            export_profile_snapshot(&stage, &export).unwrap();
+            assert_eq!(fs::read(export.join("staging/job/partial")).unwrap(), b"old partial");
+        }
+        fs::write(profile.join("staging/job/partial"), b"new partial").unwrap();
+
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(stage.join("previous.app/version")).unwrap(), b"old");
+        assert_eq!(fs::read(profile.join("staging/job/partial")).unwrap(), b"new partial");
+        assert_eq!(fs::read(stage.join("profile/staging/job/partial")).unwrap(), b"old partial");
+    }
+
+    #[test]
+    fn legacy_snapshot_without_staging_manifest_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let profile = root.path().join("profile");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(&profile).unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        let manifest = stage.join("profile-manifest.json");
+        let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        data.as_object_mut().unwrap().remove("staging");
+        fs::write(manifest, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(profile_matches_snapshot(&stage, &profile).is_err());
+    }
+
+    #[test]
+    fn snapshot_without_complete_staging_marker_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let profile = root.path().join("profile");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir_all(profile.join("staging")).unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        let manifest = stage.join("profile-manifest.json");
+        let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        data.as_object_mut().unwrap().remove("staging_complete");
+        fs::write(manifest, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(profile_matches_snapshot(&stage, &profile).is_err());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires strace and permission to trace a child process"]
+    fn snapshot_syncs_files_and_directories_before_returning() {
+        if let Some(root) = std::env::var_os("VIDEODOCK_SNAPSHOT_SYNC_TEST") {
+            let root = PathBuf::from(root);
+            snapshot_profile(&root.join("stage"), &root.join("profile")).unwrap();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let profile = root.path().join("profile");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir_all(profile.join("browser/Default")).unwrap();
+        fs::write(profile.join("state.sqlite"), b"history").unwrap();
+        fs::write(profile.join("browser/Default/Cookies"), b"cookies").unwrap();
+        let trace = root.path().join("trace");
+        let status = Command::new("strace")
+            .args(["-f", "-e", "trace=fsync", "-yy", "-o"])
+            .arg(&trace)
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "updater::macos::tests::snapshot_syncs_files_and_directories_before_returning",
+                "--ignored",
+            ])
+            .env("VIDEODOCK_SNAPSHOT_SYNC_TEST", root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let trace = fs::read_to_string(trace).unwrap();
+        for path in [
+            "stage/profile-manifest.json",
+            "stage/profile/state.sqlite",
+            "stage/profile/browser/Default/Cookies",
+            "stage/profile/browser/Default",
+            "stage/profile/browser",
+            "stage/profile",
+            "stage",
+        ] {
+            let path = root.path().join(path);
+            assert!(
+                trace.lines().any(|line| {
+                    line.split_once(">)").is_some_and(|(call, result)| {
+                        call.ends_with(&format!("<{}", path.display())) && result.trim() == "= 0"
+                    })
+                }),
+                "missing successful fsync for {}\n{}",
+                path.display(), trace
+            );
+        }
+    }
+
     #[test]
     fn native_executable_matches_package_architecture() {
         let file = tempfile::NamedTempFile::new().unwrap();
@@ -719,7 +1241,357 @@ mod tests {
             fs::read(profile.join("download.mp4")).unwrap(),
             b"keep download"
         );
+        let recovery = fs::read_dir(&profile)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .as_encoded_bytes()
+                    .starts_with(b".videodock-profile-recovery-")
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read(recovery.join("migrated-state.sqlite")).unwrap(),
+            b"incompatible migration"
+        );
+        assert_eq!(
+            fs::read(recovery.join("migrated-state.sqlite-wal")).unwrap(),
+            b"new WAL"
+        );
+        assert_eq!(
+            fs::read(recovery.join("migrated-secrets.json")).unwrap(),
+            b"migrated secrets"
+        );
+        assert_eq!(
+            fs::read(recovery.join("migrated-browser/Default/Cookies")).unwrap(),
+            b"incompatible cookie migration"
+        );
+        assert_eq!(fs::metadata(&recovery).unwrap().mode() & 0o777, 0o700);
     }
+    #[test]
+    fn rollback_preparation_failure_leaves_live_profile_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let stage = directory.path().join("stage");
+        let profile = directory.path().join("profile");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir_all(profile.join("browser")).unwrap();
+        fs::write(profile.join("state.sqlite"), b"original").unwrap();
+        fs::write(profile.join("secrets.json"), b"original secrets").unwrap();
+        fs::write(profile.join("browser/cookies"), b"original cookies").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        fs::write(profile.join("state.sqlite"), b"new history").unwrap();
+        fs::write(profile.join("browser/cookies"), b"new cookies").unwrap();
+        fs::remove_file(profile.join("secrets.json")).unwrap();
+        std::os::unix::fs::symlink("state.sqlite", profile.join("secrets.json")).unwrap();
+        assert!(restore_profile(&stage, &profile).is_err());
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+        assert_eq!(fs::read(profile.join("browser/cookies")).unwrap(), b"new cookies");
+        assert!(fs::symlink_metadata(profile.join("secrets.json")).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn rollback_preparation_failure_keeps_new_bundle_and_old_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let profile = root.path().join("profile");
+        fs::create_dir_all(stage.join("previous.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(stage.join("previous.app/version"), b"old").unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("state.sqlite"), b"old history").unwrap();
+        fs::write(profile.join("secrets.json"), b"old secrets").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        fs::write(profile.join("state.sqlite"), b"new history").unwrap();
+        fs::remove_file(profile.join("secrets.json")).unwrap();
+        std::os::unix::fs::symlink("state.sqlite", profile.join("secrets.json")).unwrap();
+
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(stage.join("previous.app/version")).unwrap(), b"old");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+    }
+
+    #[test]
+    fn rollback_rejects_incomplete_profile_snapshot_without_replacing_bundle() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let profile = root.path().join("profile");
+        fs::create_dir_all(stage.join("previous.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(stage.join("previous.app/version"), b"old").unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("state.sqlite"), b"old history").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        fs::write(profile.join("state.sqlite"), b"new history").unwrap();
+        fs::remove_file(stage.join("profile/state.sqlite")).unwrap();
+
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(stage.join("previous.app/version")).unwrap(), b"old");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+        fs::write(stage.join("profile/state.sqlite"), b"old history").unwrap();
+        fs::remove_file(stage.join("profile-manifest.json")).unwrap();
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+    }
+
+    #[test]
+    fn rollback_rejects_corrupt_database_and_missing_nested_browser_file() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let profile = root.path().join("profile");
+        fs::create_dir_all(stage.join("previous.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir_all(profile.join("browser/Default")).unwrap();
+        fs::write(stage.join("previous.app/version"), b"old").unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("state.sqlite"), b"old history").unwrap();
+        fs::write(profile.join("browser/Default/Cookies"), b"old cookies").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        fs::write(profile.join("state.sqlite"), b"new history").unwrap();
+        fs::write(stage.join("profile/state.sqlite"), b"bad history").unwrap();
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+        fs::write(stage.join("profile/state.sqlite"), b"old history").unwrap();
+        fs::remove_file(stage.join("profile/browser/Default/Cookies")).unwrap();
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+    }
+
+    #[test]
+    fn bundle_replacement_preserves_old_bundle_and_refuses_occupied_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        fs::create_dir_all(stage.join("VideoDock.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::write(current.join("version"), b"old").unwrap();
+        fs::write(stage.join("VideoDock.app/version"), b"new").unwrap();
+        replace_bundle(&stage, &current).unwrap();
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(stage.join("previous.app/version")).unwrap(), b"old");
+        fs::create_dir(stage.join("VideoDock.app")).unwrap();
+        fs::write(stage.join("VideoDock.app/version"), b"later").unwrap();
+        assert!(replace_bundle(&stage, &current).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(stage.join("previous.app/version")).unwrap(), b"old");
+        assert_eq!(fs::read(stage.join("VideoDock.app/version")).unwrap(), b"later");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires strace and ptrace"]
+    fn failed_bundle_backup_preserves_both_versions() {
+        if let Some(root) = std::env::var_os("VIDEODOCK_TEST_BACKUP_FAILURE_ROOT") {
+            let root = PathBuf::from(root);
+            let error = replace_bundle(&root.join("stage"), &root.join("VideoDock.app")).unwrap_err();
+            println!("{error:#}");
+            return;
+        }
+        for double_failure in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let stage = root.path().join("stage");
+            let current = root.path().join("VideoDock.app");
+            fs::create_dir_all(stage.join("VideoDock.app")).unwrap();
+            fs::create_dir(&current).unwrap();
+            fs::create_dir(root.path().join("profile")).unwrap();
+            fs::write(root.path().join("profile/state.sqlite"), b"history").unwrap();
+            fs::write(current.join("version"), b"old").unwrap();
+            fs::write(stage.join("VideoDock.app/version"), b"new").unwrap();
+            let mut command = Command::new("strace");
+            command.args(["-f", "-e", "trace=rename,renameat2", "-e", "inject=rename:error=ENOSPC:when=1"]);
+            if double_failure {
+                command.args(["-e", "inject=renameat2:error=EIO:when=2"]);
+            }
+            let result = command.arg(std::env::current_exe().unwrap())
+                .args(["--exact", "updater::macos::tests::failed_bundle_backup_preserves_both_versions", "--ignored", "--nocapture"])
+                .env("VIDEODOCK_TEST_BACKUP_FAILURE_ROOT", root.path())
+                .output().unwrap();
+            let trace = String::from_utf8_lossy(&result.stderr);
+            assert!(result.status.success(), "{trace}");
+            assert!(trace.contains("ENOSPC"), "{trace}");
+            if double_failure {
+                assert!(trace.contains("EIO"), "{trace}");
+            }
+            let (installed, staged): (&[u8], &[u8]) = if double_failure {
+                (b"new", b"old")
+            } else {
+                (b"old", b"new")
+            };
+            assert_eq!(fs::read(current.join("version")).unwrap(), installed);
+            assert_eq!(fs::read(stage.join("VideoDock.app/version")).unwrap(), staged);
+            assert_eq!(fs::read(root.path().join("profile/state.sqlite")).unwrap(), b"history");
+            assert!(!stage.join("previous.app").exists());
+            if !double_failure {
+                replace_bundle(&stage, &current).unwrap();
+                assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+                assert_eq!(fs::read(stage.join("previous.app/version")).unwrap(), b"old");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires strace and ptrace"]
+    fn interrupted_bundle_replacement_keeps_application_available() {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(root) = std::env::var_os("VIDEODOCK_TEST_REPLACE_ROOT") {
+            let root = PathBuf::from(root);
+            replace_bundle(&root.join("stage"), &root.join("VideoDock.app")).unwrap();
+            panic!("replacement was not interrupted");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        fs::create_dir_all(stage.join("VideoDock.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::write(current.join("version"), b"old").unwrap();
+        fs::write(stage.join("VideoDock.app/version"), b"new").unwrap();
+        let result = Command::new("strace")
+            .args(["-f", "-e", "trace=rename,renameat2", "-e", "inject=rename:signal=SIGKILL:when=1"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "updater::macos::tests::interrupted_bundle_replacement_keeps_application_available", "--ignored"])
+            .env("VIDEODOCK_TEST_REPLACE_ROOT", root.path())
+            .output().unwrap();
+        let trace = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.signal() == Some(libc::SIGKILL) || result.status.code() == Some(137), "{trace}");
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(stage.join("VideoDock.app/version")).unwrap(), b"old");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires strace and ptrace"]
+    fn interrupted_rollback_keeps_application_available() {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(root) = std::env::var_os("VIDEODOCK_TEST_ROLLBACK_ROOT") {
+            let root = PathBuf::from(root);
+            rollback(&root.join("stage"), &root.join("VideoDock.app"), &root.join("profile")).unwrap();
+            panic!("rollback was not interrupted");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let profile = root.path().join("profile");
+        fs::create_dir_all(stage.join("previous.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(stage.join("previous.app/version"), b"old").unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("state.sqlite"), b"history").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+
+        let result = Command::new("strace")
+            .args(["-f", "-e", "trace=rename,renameat2", "-e", "inject=rename:signal=SIGKILL:when=1"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "updater::macos::tests::interrupted_rollback_keeps_application_available", "--ignored"])
+            .env("VIDEODOCK_TEST_ROLLBACK_ROOT", root.path())
+            .output().unwrap();
+        let trace = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.signal() == Some(libc::SIGKILL) || result.status.code() == Some(137), "{trace}");
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"old");
+        assert_eq!(fs::read(stage.join("previous.app/version")).unwrap(), b"new");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"history");
+    }
+
+    #[test]
+    fn rollback_does_not_replace_bundle_while_profile_is_in_use() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let previous = stage.join("previous.app");
+        let profile = root.path().join("profile");
+        fs::create_dir_all(&previous).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(previous.join("version"), b"old").unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("state.sqlite"), b"old history").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        fs::write(profile.join("state.sqlite"), b"new history").unwrap();
+
+        let lease = crate::engine::lock_profile(&profile).unwrap();
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(previous.join("version")).unwrap(), b"old");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+        drop(lease);
+
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+        fs::write(profile.join("state.sqlite"), b"old history").unwrap();
+        rollback(&stage, &current, &profile).unwrap();
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"old");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"old history");
+        assert_eq!(fs::read(stage.join("VideoDock.app/version")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn rollback_preserves_changed_profile_and_both_bundles() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let profile = root.path().join("profile");
+        fs::create_dir_all(stage.join("previous.app")).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(stage.join("previous.app/version"), b"old").unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("state.sqlite"), b"old history").unwrap();
+        fs::write(profile.join("secrets.json"), b"old secrets").unwrap();
+        fs::create_dir(profile.join("browser")).unwrap();
+        fs::write(profile.join("browser/cookies"), b"old cookies").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        fs::write(profile.join("state.sqlite"), b"new history").unwrap();
+
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+        fs::write(profile.join("state.sqlite"), b"old history").unwrap();
+        fs::write(profile.join("secrets.json"), b"new secrets").unwrap();
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(profile.join("secrets.json")).unwrap(), b"new secrets");
+        fs::write(profile.join("secrets.json"), b"old secrets").unwrap();
+        fs::write(profile.join("browser/cookies"), b"new cookies").unwrap();
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(profile.join("browser/cookies")).unwrap(), b"new cookies");
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(stage.join("previous.app/version")).unwrap(), b"old");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"old history");
+        assert_eq!(fs::read(stage.join("profile/state.sqlite")).unwrap(), b"old history");
+    }
+
+    #[test]
+    fn rollback_keeps_current_bundle_when_previous_bundle_cannot_be_restored() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("stage");
+        let current = root.path().join("VideoDock.app");
+        let profile = root.path().join("profile");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir(&current).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(current.join("version"), b"new").unwrap();
+        fs::write(profile.join("state.sqlite"), b"new history").unwrap();
+        snapshot_profile(&stage, &profile).unwrap();
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(profile.join("state.sqlite")).unwrap(), b"new history");
+        fs::create_dir(stage.join("VideoDock.app")).unwrap();
+        fs::write(stage.join("VideoDock.app/version"), b"saved").unwrap();
+        assert!(rollback(&stage, &current, &profile).is_err());
+        assert_eq!(fs::read(current.join("version")).unwrap(), b"new");
+        assert_eq!(fs::read(stage.join("VideoDock.app/version")).unwrap(), b"saved");
+    }
+
     #[test]
     fn browser_backup_rejects_external_links_and_is_bounded() {
         let directory = tempfile::tempdir().unwrap();
@@ -735,7 +1607,8 @@ mod tests {
                 &browser,
                 &mut 0,
                 &mut 0,
-                0
+                0,
+                true
             )
             .is_err()
         );
@@ -748,7 +1621,8 @@ mod tests {
                 &browser,
                 &mut 100_000,
                 &mut 0,
-                0
+                0,
+                true
             )
             .is_err()
         );

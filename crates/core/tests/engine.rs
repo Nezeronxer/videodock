@@ -12,7 +12,9 @@ fn cached_update_survives_startup_and_failed_network_check() {
         b"fixture",
     )
     .unwrap();
-    let suffix = if cfg!(target_os = "macos") {
+    let suffix = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "linux-arch-x86_64.tar.gz"
+    } else if cfg!(target_os = "macos") {
         if cfg!(target_arch = "aarch64") {
             "macos-arm64.zip"
         } else {
@@ -211,12 +213,11 @@ fn theme_is_validated_and_survives_restart() {
 fn settings_are_normalized_persisted_and_rejected_atomically() {
     let data = TempDir::new().unwrap();
     let engine = Engine::new(data.path().to_owned()).unwrap();
-    engine.dispatch(json!({"action":"settings","values":{"quality":"4K","container":"MKV","simultaneousDownloads":"2","subscriptionUpdatePeriod":"15 min","speedLimit":"1 Mbps"}})).unwrap();
+    engine.dispatch(json!({"action":"settings","values":{"quality":"4K","container":"MKV","simultaneousDownloads":"2","speedLimit":"1 Mbps"}})).unwrap();
     let settings = engine.snapshot()["settings"].clone();
     assert_eq!(settings["quality"], 2160);
     assert_eq!(settings["container"], "mkv");
     assert_eq!(settings["simultaneousDownloads"], 2);
-    assert_eq!(settings["subscriptionUpdatePeriod"], 900);
     assert_eq!(settings["speedLimit"], 125000);
     assert!(
         engine

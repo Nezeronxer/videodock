@@ -13,6 +13,7 @@ mod ffi {
         fn watch_clipboard(backend: Pin<&mut QObject>);
         fn initialize_webengine();
         fn create_application() -> UniquePtr<QGuiApplication>;
+        fn show_installation_error(details: &QString);
         fn create_proof_application(resolver_rules: &QString) -> UniquePtr<QGuiApplication>;
         fn application_data_directory() -> QString;
         fn system_language() -> QString;
@@ -67,10 +68,10 @@ mod ffi {
         );
     }
 }
-use cxx_qt::casting::Upcast;
 use cxx_qt::CxxQtType;
+use cxx_qt::casting::Upcast;
 use cxx_qt_lib::QString;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     path::PathBuf,
     pin::Pin,
@@ -106,6 +107,10 @@ pub fn initialize_webengine() {
 }
 pub fn create_application() -> cxx::UniquePtr<cxx_qt_lib::QGuiApplication> {
     ffi::create_application()
+}
+#[cfg(target_os = "linux")]
+pub fn show_installation_error(details: &str) {
+    ffi::show_installation_error(&QString::from(details));
 }
 pub fn create_proof_application(
     resolver_rules: &str,

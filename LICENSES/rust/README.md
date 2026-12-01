@@ -1,6 +1,6 @@
 # Rust dependency license notices
 
-This bundle covers **363 third-party packages** from the locked default desktop dependency graphs for Linux x64, Windows MSVC x64, and macOS arm64/x64, including build dependencies. Dev-only edges and unused platform packages are excluded.
+This bundle covers **366 third-party packages** from the locked default desktop dependency graphs for Linux x64, Windows MSVC x64, and macOS arm64/x64, including build dependencies. Dev-only edges and unused platform packages are excluded.
 
 License expressions and authors are reproduced from Cargo metadata without changing legacy slash notation. Original license/NOTICE/AUTHORS files, packaged native-library notices, and source copyright/grant comments are preserved. Source comments conservatively include package build/test code as well as library code.
 
@@ -103,6 +103,7 @@ Regenerate: `python3 LICENSES/generate-rust-licenses.py --write`. Verify: `pytho
 | fallible-streaming-iterator 0.1.9 | MIT/Apache-2.0 | [LICENSE-APACHE](texts/c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08.txt), [LICENSE-MIT](texts/8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0.txt) |
 | fancy-regex 0.18.0 | MIT | [AUTHORS](texts/d5fca2653c88ad02d197faead77e22b80c70636b5bec6e02f2805f389a21b86d.txt), [LICENSE](texts/3bc70e239e91272782006c638fc0452a714d384224f11f0923036b7be07cf9b5.txt), [source-copyright-and-grant-notices](texts/b8f90eb4c5ebeb54854047d00df9283cf223df61170cd8532a7e6184af442c95.txt) |
 | fastrand 2.5.0 | Apache-2.0 OR MIT | [LICENSE-APACHE](texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt), [LICENSE-MIT](texts/23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt) |
+| filetime 0.2.29 | MIT/Apache-2.0 | [LICENSE-APACHE](texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt), [LICENSE-MIT](texts/378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397.txt) |
 | find-msvc-tools 0.1.15 | MIT OR Apache-2.0 | [LICENSE-APACHE](texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt), [LICENSE-MIT](texts/378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397.txt), [source-copyright-and-grant-notices](texts/910a020ffdab47a99f2e5fc807cb7bebc2c9dde703d7f8e0435f3a434bffc2d2.txt) |
 | flate2 1.1.10 | MIT OR Apache-2.0 | [LICENSE-APACHE](texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt), [LICENSE-MIT](texts/025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112.txt), [source-copyright-and-grant-notices](texts/a53f9889e2fbfa933d64722a791c4488397339f1c665b099227ecc83a417e9ce.txt) |
 | flexon 0.4.6 | MIT | [LICENSE](texts/b12a8a9860610337f37481bd8743d70ba21ca21af2ac70f60e15036ae2fcc5ce.txt) |
@@ -305,6 +306,7 @@ Regenerate: `python3 LICENSES/generate-rust-licenses.py --write`. Verify: `pytho
 | syn 3.0.9 | MIT OR Apache-2.0 | [LICENSE-APACHE](texts/62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a.txt), [LICENSE-MIT](texts/23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt) |
 | sync_wrapper 1.0.2 | Apache-2.0 | [LICENSE](texts/0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594.txt), [source-copyright-and-grant-notices](texts/677495350ec852475a03c795f7ad6ceac337544bd434a703b13a512bb0b84d37.txt) |
 | synstructure 0.14.0 | MIT | [LICENSE](texts/219920e865eee70b7dcfc948a86b099e7f4fe2de01bcca2ca9a20c0a033f2b59.txt) |
+| tar 0.4.46 | MIT OR Apache-2.0 | [LICENSE-APACHE](texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt), [LICENSE-MIT](texts/8ca6b96cea9e67c6c5c63f452c31bd396db8bd2406231fdea5d48ef462b48077.txt) |
 | tempfile 3.27.0 | MIT OR Apache-2.0 | [LICENSE-APACHE](texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt), [LICENSE-MIT](texts/8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36.txt), [source-copyright-and-grant-notices](texts/a2247f068101ba2e5b2172c9aa4ac1e97d0c779503fcd2846fff24a25b22e31c.txt) |
 | tendril 0.4.3 | MIT/Apache-2.0 | [LICENSE-APACHE](texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt), [LICENSE-MIT](texts/60a7062291b01ba068f300612cdbdc20382ac1d4934f07bcdd7167c15299f309.txt), [source-copyright-and-grant-notices](texts/f98f0d515a3b9ddbe51d3b5d9206375570fcf5f773ec27849a484b7efc02c137.txt) |
 | termcolor 1.4.1 | Unlicense OR MIT | [COPYING](texts/01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f.txt), [LICENSE-MIT](texts/0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f.txt), [UNLICENSE](texts/7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c.txt) |
@@ -365,6 +367,7 @@ Regenerate: `python3 LICENSES/generate-rust-licenses.py --write`. Verify: `pytho
 | wreq-proto 0.2.6 | Apache-2.0 | [LICENSE](texts/e1fcef418a10d8ab0722b0c1bfad1985b7c8519e7de9d2c05ffd7a422373efe0.txt) |
 | wreq-rt 0.2.2-rc.4 | Apache-2.0 | [LICENSE](texts/6a660e61e7420e0f2c84ecb6772cc355fd16ad8a2efe126a315931f955f80ea4.txt) |
 | writeable 0.6.4 | Unicode-3.0 | [LICENSE](texts/f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt), [source-copyright-and-grant-notices](texts/a5aa795bea2979e9eb864669ef4ed348dbc716d8c1b5b9d86fc7e38537f02c66.txt) |
+| xattr 1.7.0 | MIT OR Apache-2.0 | [LICENSE-APACHE](texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt), [LICENSE-MIT](texts/8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36.txt) |
 | yoke 0.8.4 | Unicode-3.0 | [LICENSE](texts/f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt), [source-copyright-and-grant-notices](texts/25d7449ed94a1f3894e7c2746e04cd868bea85cc50ac56431564f0cf92e2305e.txt) |
 | yoke-derive 0.8.4 | Unicode-3.0 | [LICENSE](texts/f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt), [source-copyright-and-grant-notices](texts/56fd1d84e57990f899a0486bd72108a699e1c8079aa63adaf8da0e6c80ac3e00.txt) |
 | zerofrom 0.1.8 | Unicode-3.0 | [LICENSE](texts/f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2.txt), [source-copyright-and-grant-notices](texts/8a8edaad2136061c172a9f6eaf14277ec272ccc42d775e2917a3f225685ee4cd.txt) |

@@ -11,7 +11,9 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(unix)]
 pub mod macos;
 
 #[derive(Clone, Copy)]
@@ -19,17 +21,19 @@ enum Target {
     Windows,
     MacosX64,
     MacosArm64,
+    LinuxX64,
 }
 impl Target {
     fn current() -> Self {
-        if cfg!(target_os = "macos") {
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            Self::LinuxX64
+        } else if cfg!(target_os = "macos") {
             if cfg!(target_arch = "aarch64") {
                 Self::MacosArm64
             } else {
                 Self::MacosX64
             }
         } else {
-            // Keep Linux's existing manual release checks; automatic installation is disabled there.
             Self::Windows
         }
     }
@@ -38,6 +42,7 @@ impl Target {
             Self::Windows => "windows-x64-Setup.exe",
             Self::MacosX64 => "macos-x64.zip",
             Self::MacosArm64 => "macos-arm64.zip",
+            Self::LinuxX64 => "linux-arch-x86_64.tar.gz",
         };
         format!("VideoDock-{version}-{suffix}")
     }
@@ -52,10 +57,20 @@ impl Target {
 }
 pub(crate) fn automatic_updates_supported() -> bool {
     cfg!(windows)
-        || cfg!(all(
-            target_os = "macos",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))
+        || {
+            #[cfg(target_os = "macos")]
+            {
+                macos::automatic_updates_supported()
+            }
+            #[cfg(target_os = "linux")]
+            {
+                linux::automatic_updates_supported()
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                false
+            }
+        }
 }
 pub fn cache_path(directory: &Path, number: &str) -> Result<PathBuf> {
     Target::current().cache_path(directory, number)
@@ -205,9 +220,54 @@ async fn body(mut response: Response, maximum: usize) -> Result<Vec<u8>> {
     Ok(result)
 }
 pub async fn check(client: &Client) -> Result<Option<Update>> {
-    let data: Value =
-        serde_json::from_slice(&body(get(client, RELEASES).await?, 1024 * 1024).await?)?;
-    release(&data, env!("CARGO_PKG_VERSION"))
+    match get(client, RELEASES).await {
+        Ok(response) => {
+            let data: Value = serde_json::from_slice(&body(response, 1024 * 1024).await?)?;
+            release(&data, env!("CARGO_PKG_VERSION"))
+        }
+        Err(error) if error.downcast_ref::<reqwest::Error>().and_then(|error| error.status())
+            .is_some_and(|status| status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS) =>
+            fallback_check(client, env!("CARGO_PKG_VERSION")).await,
+        Err(error) => Err(error),
+    }
+}
+async fn fallback_check(client: &Client, current: &str) -> Result<Option<Update>> {
+    let response = client.get("https://github.com/Nezeronxer/videodock/releases/latest")
+        .header("User-Agent", concat!("VideoDock/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(30)).send().await?;
+    ensure!(response.status().is_redirection(), "Нет перенаправления на стабильный выпуск");
+    let location = response.headers().get(reqwest::header::LOCATION)
+        .context("Нет адреса стабильного выпуска")?.to_str()?;
+    let tag = fallback_tag(location)?;
+    let number = tag.strip_prefix('v').unwrap_or(tag);
+    if version(number)? <= version(current)? {
+        return Ok(None);
+    }
+    let manifest_url = format!("https://github.com/Nezeronxer/videodock/releases/download/{tag}/build-manifest.json");
+    let manifest: Value = serde_json::from_slice(&body(get(client, &manifest_url).await?, 1024 * 1024).await?)?;
+    manifest_release(&manifest, tag, current)
+}
+fn fallback_tag(location: &str) -> Result<&str> {
+    let tag = location.strip_prefix("https://github.com/Nezeronxer/videodock/releases/tag/")
+        .context("Неверный адрес стабильного выпуска")?;
+    version(tag)?;
+    Ok(tag)
+}
+fn manifest_release(manifest: &Value, tag: &str, current: &str) -> Result<Option<Update>> {
+    let number = tag.strip_prefix('v').unwrap_or(tag);
+    ensure!(manifest["version"] == number, "Версия манифеста не совпадает");
+    let expected = Target::current().asset(number);
+    let package = &manifest["packages"][&expected];
+    let data = serde_json::json!({
+        "tag_name": tag, "draft": false, "prerelease": false,
+        "assets": [{
+            "name": expected,
+            "browser_download_url": format!("https://github.com/Nezeronxer/videodock/releases/download/{tag}/{expected}"),
+            "digest": format!("sha256:{}", package["sha256"].as_str().context("Нет контрольной суммы в манифесте")?),
+            "size": package["bytes"]
+        }]
+    });
+    release(&data, current)
 }
 async fn verified_body(
     mut response: Response,
@@ -240,9 +300,15 @@ pub async fn download(
     directory: &Path,
     cancel: &CancellationToken,
 ) -> Result<PathBuf> {
+    ensure!(!rejected(directory, update)?, "Этот пакет уже вызвал откат обновления");
     let destination = cache_path(directory, &update.version)?;
     let directory = directory.join("updates");
     tokio::fs::create_dir_all(&directory).await?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).await?;
+    }
     // A private temporary file is removed on cancellation or error; only verified bytes become an installer.
     let temporary = tempfile::NamedTempFile::new_in(&directory)?;
     let mut file = tokio::fs::File::from_std(temporary.reopen()?);
@@ -279,11 +345,26 @@ pub fn verify_file(path: &Path, update: &Update) -> Result<()> {
 pub(crate) fn cached(directory: &Path, value: &Value) -> Option<Update> {
     cached_for(directory, value, Target::current())
 }
+pub(crate) fn rejected(directory: &Path, update: &Update) -> Result<bool> {
+    ensure!(
+        update.sha256.len() == 64 && update.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Некорректная контрольная сумма обновления"
+    );
+    let path = directory.join("updates").join(format!("rejected-{}", update.sha256.to_ascii_lowercase()));
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
 fn cached_for(directory: &Path, value: &Value, target: Target) -> Option<Update> {
     if value["status"] != "ready" {
         return None;
     }
     let update: Update = serde_json::from_value(value.clone()).ok()?;
+    if rejected(directory, &update).ok()? {
+        return None;
+    }
     if version(&update.version).ok()? <= version(env!("CARGO_PKG_VERSION")).ok()? {
         return None;
     }
@@ -358,6 +439,86 @@ pub fn install_on_exit(path: &Path, update: &Update) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallback_rejects_foreign_release_and_invalid_manifest() {
+        let name = Target::current().asset("999.0.0");
+        let tag = "v999.0.0";
+        let mut manifest = serde_json::json!({"version":"999.0.0","packages":{name.clone():{"sha256":"ab".repeat(32),"bytes":123}}});
+        let update = manifest_release(&manifest, tag, "0.0.0").unwrap().unwrap();
+        assert_eq!(update.sha256, "ab".repeat(32));
+        assert_eq!(update.bytes, 123);
+        assert!(fallback_tag("https://github.com/Nezeronxer/videodock/releases/tag/v999.0.0").is_ok());
+        for invalid in [
+            "https://github.com.evil.invalid/Nezeronxer/videodock/releases/tag/v999.0.0",
+            "https://github.com/Nezeronxer/videodock/releases/tag/v999.0.0?other",
+            "https://github.com/other/videodock/releases/tag/v999.0.0",
+        ] {
+            assert!(fallback_tag(invalid).is_err());
+        }
+        for (key, value) in [("sha256", serde_json::json!("bad")), ("bytes", serde_json::json!(0))] {
+            let original = manifest["packages"][&name][key].clone();
+            manifest["packages"][&name][key] = value;
+            assert!(manifest_release(&manifest, tag, "0.0.0").is_err());
+            manifest["packages"][&name][key] = original;
+        }
+        manifest["version"] = serde_json::json!("999.0.1");
+        assert!(manifest_release(&manifest, tag, "0.0.0").is_err());
+    }
+    #[test]
+    fn published_024_is_not_offered_as_update_to_current_build() {
+        let name = "VideoDock-0.2.4-linux-arch-x86_64.tar.gz";
+        let data = serde_json::json!({"tag_name":"v0.2.4","draft":false,"prerelease":false,"assets":[{"name":name,"browser_download_url":format!("https://github.com/Nezeronxer/videodock/releases/download/v0.2.4/{name}"),"digest":format!("sha256:{}", "ab".repeat(32)),"size":123}]});
+        assert!(release_for(&data, env!("CARGO_PKG_VERSION"), Target::LinuxX64).unwrap().is_none());
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "downloads the current public GitHub Linux release without installing it"]
+    async fn public_linux_release_download_is_verified_and_cached() {
+        let mut builder = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+        if let Ok(proxy) = std::env::var("VIDEODOCK_TEST_PROXY") {
+            builder = builder.proxy(reqwest::Proxy::all(proxy).unwrap());
+        }
+        let client = builder.build().unwrap();
+        let data: Value = serde_json::from_slice(
+            &body(get(&client, RELEASES).await.unwrap(), 1024 * 1024).await.unwrap(),
+        ).unwrap();
+        let update = release(&data, "0.0.0").unwrap().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = download(&client, &update, directory.path(), &CancellationToken::new())
+            .await.unwrap();
+        verify_file(&path, &update).unwrap();
+        let mut ready = serde_json::to_value(&update).unwrap();
+        ready["status"] = serde_json::json!("ready");
+        assert_eq!(
+            cached(directory.path(), &ready).is_some(),
+            version(&update.version).unwrap() > version(env!("CARGO_PKG_VERSION")).unwrap()
+        );
+        println!("public Linux release {}: {} verified bytes; no installation", update.version, update.bytes);
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "requires direct access to GitHub"]
+    async fn public_update_check_works_when_github_api_is_rate_limited() {
+        let client = Client::builder().no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let current = check(&client).await.unwrap();
+        let update = fallback_check(&client, "0.0.0").await.unwrap().unwrap();
+        assert_eq!(current.is_some(), version(&update.version).unwrap() > version(env!("CARGO_PKG_VERSION")).unwrap());
+        let directory = tempfile::tempdir().unwrap();
+        let path = download(&client, &update, directory.path(), &CancellationToken::new()).await.unwrap();
+        verify_file(&path, &update).unwrap();
+        println!("direct fallback release {}: {} verified bytes", update.version, update.bytes);
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn linux_release_check_selects_linux_package_not_windows_installer() {
+        let name = "VideoDock-999.0.0-linux-arch-x86_64.tar.gz";
+        let data = serde_json::json!({"tag_name":"v999.0.0","draft":false,"prerelease":false,"assets":[{"name":name,"browser_download_url":format!("https://github.com/Nezeronxer/videodock/releases/download/v999.0.0/{name}"),"digest":format!("sha256:{}", "ab".repeat(32)),"size":123}]});
+        let update = release(&data, "0.2.9").unwrap().unwrap();
+        assert!(update.url.ends_with(name));
+    }
     fn fixture_for(target: Target) -> Value {
         let name = target.asset("0.3.0");
         serde_json::json!({"tag_name":"v0.3.0","draft":false,"prerelease":false,"assets":[{"name":name,"browser_download_url":format!("https://github.com/Nezeronxer/videodock/releases/download/v0.3.0/{name}"),"digest":format!("sha256:{}", "ab".repeat(32)),"size":123}]})

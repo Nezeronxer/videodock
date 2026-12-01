@@ -81,6 +81,12 @@ fn audio_mode_never_chooses_video_only() {
 }
 
 #[test]
+fn unmarked_video_only_does_not_hide_missing_audio() {
+    let video = format("video", 720, Some("avc1"), None, None);
+    assert!(choose_formats(&[video], &Selection::default()).is_err());
+}
+
+#[test]
 fn vp8_menu_choice_accepts_both_registered_codec_spellings() {
     for codec in ["vp8", "vp08.00.10.08"] {
         let selected = choose_formats(

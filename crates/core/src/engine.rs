@@ -165,7 +165,7 @@ impl Engine {
                 }
             }
         }
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if crate::updater::automatic_updates_supported() && state["_automatic_updates_v1"] != true {
             settings["autoUpdate"] = json!(true);
             state["_automatic_updates_v1"] = json!(true);
@@ -260,7 +260,7 @@ impl Engine {
 
     /// Called after the GUI event loop ends; the installer waits for this process to exit.
     pub fn finish(&self) -> Result<()> {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let state = lock(&self.inner.state).clone();
             if crate::updater::automatic_updates_supported()
@@ -274,6 +274,8 @@ impl Engine {
                 crate::updater::install_on_exit(&path, &update)?;
                 #[cfg(target_os = "macos")]
                 crate::updater::macos::install_on_exit(&path, &update, &self.inner.directory)?;
+                #[cfg(target_os = "linux")]
+                crate::updater::linux::install_on_exit(&path, &update, &self.inner.directory)?;
             }
         }
         self.inner.shutdown.cancel();

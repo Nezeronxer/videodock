@@ -364,13 +364,6 @@ AppDialog {
 
                         Toggle {
                             Layout.topMargin: 20
-                            text: qsTr("Install updates automatically")
-                            settingKey: "autoUpdate"
-                            enabled: (root.app.state.capabilities || {}).auto_update !== false
-                        }
-
-                        Toggle {
-                            Layout.topMargin: 20
                             text: qsTr("Install Beta versions")
                             settingKey: "betaAccessEnabled"
                         }
@@ -478,14 +471,6 @@ AppDialog {
                             font.pixelSize: 12
                             color: root.app.theme.secondary
                             wrapMode: Text.Wrap
-                        }
-                        Choice {
-                            Layout.topMargin: 32
-                            Layout.preferredWidth: 200
-                            Layout.maximumWidth: 200
-                            label: qsTr("Subscription Updates")
-                            settingKey: "subscriptionUpdatePeriod"
-                            choices: ["Never", "5 min", "15 min", "30 min", "1 hour", "3 hours", "6 hours", "12 hours", "1 day"]
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -915,6 +900,7 @@ AppDialog {
                                 wrapMode: Text.Wrap
                             }
                             Button {
+                                objectName: "youtubeAccountButton"
                                 Layout.preferredWidth: (root.app.state.account || {}).logged_in ? implicitWidth : 173
                                 Layout.alignment: Qt.AlignTop
                                 Layout.topMargin: 5
@@ -923,10 +909,14 @@ AppDialog {
                                 highlighted: !(root.app.state.account || {}).logged_in
                                 flat: !!(root.app.state.account || {}).logged_in
                                 palette.dark: root.app.green
-                                onClicked: root.app.send({
-                                    action: "account",
-                                    command: (root.app.state.account || {}).logged_in ? "logout" : "login"
-                                })
+                                onClicked: {
+                                    const response = root.app.send({
+                                        action: "account",
+                                        command: (root.app.state.account || {}).logged_in ? "logout" : "login"
+                                    });
+                                    if (response.url)
+                                        root.close();
+                                }
                             }
                         }
                         Rectangle {

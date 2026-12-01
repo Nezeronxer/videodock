@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "860d5f6b1b0b4a7339876e4ea99cdd7f5e8e40929f2adc4436e5b91f2b235669",
+  "cargo_lock_sha256": "295fe24315c4c20143b1d45f50e34bbdd389da54d1f39ce39eeabdcd92a03a6d",
   "packages": [
     {
       "authors": [
@@ -3695,6 +3695,41 @@
         "path_in_vcs": ""
       },
       "version": "2.5.0"
+    },
+    {
+      "authors": [
+        "Alex Crichton <alex@alexcrichton.com>"
+      ],
+      "crate_sha256": "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759",
+      "files": [
+        {
+          "path": "texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
+          "role": "package-license-or-notice",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "source_path": "LICENSE-APACHE"
+        },
+        {
+          "path": "texts/378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397.txt",
+          "role": "package-license-or-notice",
+          "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "source_path": "LICENSE-MIT"
+        }
+      ],
+      "license_expression": "MIT/Apache-2.0",
+      "name": "filetime",
+      "repository": "https://github.com/alexcrichton/filetime",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_archive_url": "https://static.crates.io/crates/filetime/filetime-0.2.29.crate",
+      "targets": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "upstream_vcs": {
+        "git": {
+          "sha1": "ab5ee65b5e4fe2de19dbe7d4fe08bc31e945949c"
+        },
+        "path_in_vcs": ""
+      },
+      "version": "0.2.29"
     },
     {
       "authors": [],
@@ -11570,6 +11605,41 @@
     },
     {
       "authors": [
+        "Alex Crichton <alex@alexcrichton.com>"
+      ],
+      "crate_sha256": "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840",
+      "files": [
+        {
+          "path": "texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
+          "role": "package-license-or-notice",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "source_path": "LICENSE-APACHE"
+        },
+        {
+          "path": "texts/8ca6b96cea9e67c6c5c63f452c31bd396db8bd2406231fdea5d48ef462b48077.txt",
+          "role": "package-license-or-notice",
+          "sha256": "8ca6b96cea9e67c6c5c63f452c31bd396db8bd2406231fdea5d48ef462b48077",
+          "source_path": "LICENSE-MIT"
+        }
+      ],
+      "license_expression": "MIT OR Apache-2.0",
+      "name": "tar",
+      "repository": "https://github.com/composefs/tar-rs",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_archive_url": "https://static.crates.io/crates/tar/tar-0.4.46.crate",
+      "targets": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "upstream_vcs": {
+        "git": {
+          "sha1": "fc459c149f83bf4daceaa52e17d351989002e1a9"
+        },
+        "path_in_vcs": ""
+      },
+      "version": "0.4.46"
+    },
+    {
+      "authors": [
         "Steven Allen <steven@stebalien.com>",
         "The Rust Project Developers",
         "Ashley Mannix <ashleymannix@live.com.au>",
@@ -13858,6 +13928,41 @@
         "path_in_vcs": "utils/writeable"
       },
       "version": "0.6.4"
+    },
+    {
+      "authors": [
+        "Steven Allen <steven@stebalien.com>"
+      ],
+      "crate_sha256": "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08",
+      "files": [
+        {
+          "path": "texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
+          "role": "package-license-or-notice",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "source_path": "LICENSE-APACHE"
+        },
+        {
+          "path": "texts/8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36.txt",
+          "role": "package-license-or-notice",
+          "sha256": "8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36",
+          "source_path": "LICENSE-MIT"
+        }
+      ],
+      "license_expression": "MIT OR Apache-2.0",
+      "name": "xattr",
+      "repository": "https://github.com/Stebalien/xattr",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_archive_url": "https://static.crates.io/crates/xattr/xattr-1.7.0.crate",
+      "targets": [
+        "x86_64-unknown-linux-gnu"
+      ],
+      "upstream_vcs": {
+        "git": {
+          "sha1": "c0d3de0d4229e496584c4beb5882cbb1739f0632"
+        },
+        "path_in_vcs": ""
+      },
+      "version": "1.7.0"
     },
     {
       "authors": [

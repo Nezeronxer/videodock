@@ -110,7 +110,7 @@ fn preprocess_player(player_js: &str) -> Result<String, DeobfError> {
 
 fn modify_player<'a>(
     program: &'a Program<'a>,
-    _source: &str,
+    source: &str,
 ) -> Result<(usize, usize, Vec<&'a Statement<'a>>), DeobfError> {
     let body = &program.body;
     let (func_body, skip_first) = match body.len() {
@@ -152,6 +152,19 @@ fn modify_player<'a>(
     };
     let suffix_start = func_body.span.end as usize - 1;
 
+    let prototype_helpers: Vec<&str> = block_body.iter().filter_map(|stmt| {
+        let Statement::ExpressionStatement(stmt) = stmt else { return None };
+        let Expression::AssignmentExpression(assign) = &stmt.expression else { return None };
+        let Expression::FunctionExpression(func) = &assign.right else { return None };
+        let body = func.body.as_deref()?;
+        let changes_prototype = body.statements.iter().any(|stmt| {
+            let Statement::ExpressionStatement(stmt) = stmt else { return false };
+            let Expression::AssignmentExpression(assign) = &stmt.expression else { return false };
+            matches!(&assign.left, oxc_ast::ast::AssignmentTarget::StaticMemberExpression(member)
+                if member.property.name == "prototype")
+        });
+        changes_prototype.then(|| source_slice(source, assign.left.span()))
+    }).collect();
     let mut filtered = Vec::new();
     for stmt in block_body {
         let keep = match stmt {
@@ -162,7 +175,8 @@ fn modify_player<'a>(
                     | Expression::NullLiteral(_)
                     | Expression::NumericLiteral(_)
                     | Expression::StringLiteral(_)
-            ),
+            ) || matches!(&expr_stmt.expression, Expression::CallExpression(call)
+                if prototype_helpers.contains(&source_slice(source, call.callee.span()))),
             _ => true,
         };
         if keep {

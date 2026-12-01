@@ -274,6 +274,20 @@ impl YouTube {
             ..Default::default()
         })
     }
+
+    pub(crate) async fn search_first(&self, value: &str) -> Result<Vec<Entry>> {
+        ensure!(
+            !value.trim().is_empty() && value.len() <= 2048 && !value.chars().any(char::is_control),
+            "Некорректный поисковый запрос"
+        );
+        let auth = Auth::default();
+        let client = self.client(&auth).await?;
+        let result = query(&client, &auth, "")
+            .search::<VideoItem, _>(value)
+            .await
+            .map_err(pipe_error)?;
+        Ok(result.items.items.into_iter().take(10).map(map_entry).collect())
+    }
 }
 
 fn has_account_cookie(auth: &Auth) -> bool {

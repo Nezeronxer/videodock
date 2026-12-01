@@ -81,6 +81,8 @@ pub struct Format {
     pub stereo_layout: Option<String>,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
+    #[serde(default)]
+    pub silent: bool,
     pub audio_language: Option<String>,
     pub audio_title: Option<String>,
     #[serde(default)]
@@ -159,6 +161,13 @@ pub struct Entry {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VerifiedYoutube {
+    pub id: String,
+    pub channel: String,
+    pub duration: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Media {
     pub id: String,
     pub url: String,
@@ -173,6 +182,8 @@ pub struct Media {
     pub subtitles: Vec<Subtitle>,
     pub entries: Vec<Entry>,
     pub continuation: Option<String>,
+    #[serde(default)]
+    pub verified_youtube: Option<VerifiedYoutube>,
     #[serde(default)]
     pub cookies: Vec<ScopedCookie>,
 }

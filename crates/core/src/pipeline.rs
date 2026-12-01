@@ -18,6 +18,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use videodock_media::{Media, Protocol, Selection, choose_formats};
+mod tiktok;
 
 #[derive(Clone)]
 pub struct Options {
@@ -708,7 +709,30 @@ pub async fn run(
                 args.extend(["-map".into(), format!("{index}:a:0")]);
             }
         }
-        args.extend(["-c:v".into(), "copy".into(), "-c:a".into(), "copy".into()]);
+        let mut video_codec = "copy";
+        let mut audio_codec = "copy";
+        if ext == "mp4" && selected.iter().any(|format| matches!(format.ext.as_str(), "webm" | "ogv")) {
+            for (index, input) in inputs.iter().enumerate() {
+                let info = probe(input).await?;
+                for stream in info["streams"].as_array().into_iter().flatten() {
+                    match (
+                        index,
+                        stream["codec_type"].as_str(),
+                        stream["codec_name"].as_str(),
+                    ) {
+                        (0, Some("video"), Some("vp8" | "theora")) => video_codec = "libx264",
+                        (_, Some("audio"), Some("vorbis")) => audio_codec = "aac",
+                        _ => {}
+                    }
+                }
+            }
+        }
+        args.extend([
+            "-c:v".into(),
+            video_codec.into(),
+            "-c:a".into(),
+            audio_codec.into(),
+        ]);
     }
     if options.embed_subtitles {
         for (index, (language, id, _, _)) in subtitles.iter().enumerate() {
@@ -743,7 +767,11 @@ pub async fn run(
     } else {
         args.extend(["-map_metadata".into(), "-1".into()]);
     }
-    for (index, format) in selected.iter().filter(|format| format.has_audio()).enumerate() {
+    for (index, format) in selected
+        .iter()
+        .filter(|format| format.has_audio())
+        .enumerate()
+    {
         if let Some(language) = &format.audio_language {
             args.extend([
                 format!("-metadata:s:a:{index}"),
@@ -764,7 +792,7 @@ pub async fn run(
         percent: 90.0,
     });
     ffmpeg(args, media.duration, &cancel, on_progress.clone()).await?;
-    let result = probe(&assembled).await?;
+    let mut result = probe(&assembled).await?;
     if let Some(expected) = media
         .duration
         .filter(|duration| duration.is_finite() && *duration > 0.0)
@@ -802,6 +830,37 @@ pub async fn run(
         "Готовый файл потерял выбранную аудиодорожку"
     );
     ensure!(!cancel.is_cancelled(), "Загрузка приостановлена");
+    let mut assembled = assembled;
+    if options.selection.media_type == "video"
+        && url::Url::parse(&media.url).ok().and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| host == "tiktok.com" || host.ends_with(".tiktok.com"))
+        && let Some(duration) = result["format"]["duration"].as_str().and_then(|s| s.parse::<f64>().ok())
+        && let Some(end) = tiktok::cutoff(&assembled, duration, &cancel).await?
+    {
+        let trimmed = staging_dir.join(format!("content.{ext}"));
+        let mut args = vec!["-protocol_whitelist".into(), "file,pipe,crypto,data".into(),
+            "-i".into(), assembled.to_string_lossy().into_owned(), "-map".into(), "0".into(),
+            "-c".into(), "copy".into(), "-t".into(), format!("{end:.6}")];
+        if tiktok::can_copy_prefix(&assembled, end, &cancel).await? {
+            args.extend(["-bsf:v:0".into(), format!("noise=drop=gte(pts*tb\\,{:.7})", end - 0.000001)]);
+        } else {
+            let codec = streams.iter().find(|s| s["codec_type"] == "video")
+                .and_then(|s| s["codec_name"].as_str()).context("Неизвестный видеокодек")?;
+            args.extend(["-c:v:0".into(), codec.into(), "-fps_mode:v:0".into(), "passthrough".into()]);
+        }
+        if ext == "mp4" { args.extend(["-movflags".into(), "+faststart".into()]); }
+        args.push(trimmed.to_string_lossy().into_owned());
+        ffmpeg(args, Some(end), &cancel, on_progress.clone()).await?;
+        let mut checked = probe(&trimmed).await?;
+        let actual = checked["format"]["duration"].as_str().and_then(|s| s.parse::<f64>().ok());
+        ensure!(actual.is_some_and(|v| (v-end).abs() < 0.15) && checked["streams"].as_array()
+            .is_some_and(|after| after.len() == streams.len() && after.iter().zip(streams)
+                .all(|(a,b)| a["codec_type"] == b["codec_type"] && a["codec_name"] == b["codec_name"])),
+            "Не удалось подтвердить длительность и дорожки после удаления заставки TikTok");
+        checked["tiktok_outro_seconds"] = serde_json::json!(duration - end);
+        assembled = trimmed;
+        result = checked;
+    }
     let (files, size) = publish_outputs(&assembled, &media, &options, subtitles, &cancel).await?;
     let destination = files[0].clone();
     on_progress(PipelineProgress {

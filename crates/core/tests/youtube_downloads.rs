@@ -328,3 +328,9 @@ async fn reported_monitor_video_complete_360p() {
 async fn reported_philosophy_short_complete_original_quality() {
     complete_sample("a9oJKJeHVeY", 0, 0.0).await;
 }
+
+#[tokio::test]
+#[ignore = "complete anonymous download of the reported YouTube video"]
+async fn reported_oc93_video_complete() {
+    complete_sample("oc93GSbjcW4", 360, 0.0).await;
+}

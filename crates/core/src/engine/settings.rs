@@ -6,7 +6,7 @@ pub(super) fn defaults() -> Value {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_default();
-    json!({"language":"ru","theme":"dark","windowWidth":1150,"windowHeight":618,"smartMode":true,"mediaType":"video","quality":1080,"container":"mp4","videoContainer":"mp4","audioContainer":"mp3","containerOSAlias":"","videoCodec":"any","audioCodec":"any","audioBitrate":192,"frameRate":0,"videoVR":"Any","subtitles":[],"audioTracks":[],"paths":[],"path":home.join(if cfg!(target_os="macos"){"Movies"}else{"Videos"}).join("VideoDock"),"systemTrayIconVisible":false,"autoStart":false,"autoUpdate":false,"betaAccessEnabled":false,"simultaneousDownloads":4,"subscriptionUpdatePeriod":86400,"preventSleepEnabled":false,"separateFolderCreationEnabled":true,"numerationEnabled":false,"skipDuplicates":false,"m3uEnabled":false,"embedSubtitles":false,"tagsEnabled":true,"removeCompletedDownloads":false,"recommendationServiceEnabled":true,"displayAllCodecs":false,"speedLimit":0,"proxyEnabled":false,"proxyType":"SOCKS5","proxyHost":"","proxyPort":1080,"proxyLogin":"","proxyPasswordSet":false,"notificationEnabled":true,"remindNotificationEnabled":true,"similarVideosNotificationEnabled":true,"askQuit":true,"askDownloadChannel":true,"systemNotificationsEnabled":true,"notificationSound":false})
+    json!({"language":"ru","theme":"dark","windowWidth":1150,"windowHeight":618,"smartMode":true,"mediaType":"video","quality":1080,"container":"mp4","videoContainer":"mp4","audioContainer":"mp3","containerOSAlias":"","videoCodec":"any","audioCodec":"any","audioBitrate":192,"frameRate":0,"videoVR":"Any","subtitles":[],"audioTracks":[],"paths":[],"path":home.join(if cfg!(target_os="macos"){"Movies"}else{"Videos"}).join("VideoDock"),"systemTrayIconVisible":false,"autoStart":false,"autoUpdate":false,"betaAccessEnabled":false,"simultaneousDownloads":4,"preventSleepEnabled":false,"separateFolderCreationEnabled":true,"numerationEnabled":false,"skipDuplicates":false,"m3uEnabled":false,"embedSubtitles":false,"tagsEnabled":true,"removeCompletedDownloads":false,"recommendationServiceEnabled":true,"displayAllCodecs":false,"speedLimit":0,"proxyEnabled":false,"proxyType":"SOCKS5","proxyHost":"","proxyPort":1080,"proxyLogin":"","proxyPasswordSet":false,"notificationEnabled":true,"remindNotificationEnabled":true,"similarVideosNotificationEnabled":true,"askQuit":true,"askDownloadChannel":true,"systemNotificationsEnabled":true,"notificationSound":false})
 }
 pub(super) fn text(value: &Value) -> Result<&str> {
     value.as_str().context("Ожидается строка")
@@ -44,42 +44,6 @@ pub(super) fn quality(value: &Value) -> Result<u32> {
     ensure!(n <= 16384, "Слишком большое разрешение");
     Ok(n)
 }
-fn interval(value: &Value) -> Result<u64> {
-    if value == 0
-        || value
-            .as_str()
-            .is_some_and(|value| value.eq_ignore_ascii_case("never"))
-    {
-        return Ok(0);
-    }
-    if value.is_number() {
-        let seconds = integer(value)?;
-        ensure!(
-            (60..=604800).contains(&seconds),
-            "Интервал должен быть от минуты до недели"
-        );
-        return Ok(seconds);
-    }
-    let mut words = text(value)?.split_whitespace();
-    let count: u64 = words.next().context("Не указан интервал")?.parse()?;
-    let unit = words.next().unwrap_or("sec");
-    let multiplier = match unit {
-        "min" | "minute" | "minutes" => 60,
-        "hour" | "hours" => 3600,
-        "day" | "days" => 86400,
-        "sec" | "seconds" => 1,
-        _ => bail!("Неизвестная единица интервала"),
-    };
-    ensure!(words.next().is_none(), "Некорректный интервал");
-    let seconds = count
-        .checked_mul(multiplier)
-        .context("Слишком большой интервал")?;
-    ensure!(
-        (60..=604800).contains(&seconds),
-        "Интервал должен быть от минуты до недели"
-    );
-    Ok(seconds)
-}
 fn speed_limit(value: &Value) -> Result<u64> {
     if value.is_number() {
         let speed = integer(value)?;
@@ -113,7 +77,6 @@ pub(super) fn normalize(key: &str, value: &Value) -> Result<Value> {
     );
     Ok(match key {
         "quality" => json!(quality(value)?),
-        "subscriptionUpdatePeriod" => json!(interval(value)?),
         "speedLimit" => json!(speed_limit(value)?),
         "simultaneousDownloads" => {
             let n = integer(value)?;

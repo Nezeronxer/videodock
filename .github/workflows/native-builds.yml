@@ -7,11 +7,11 @@ on:
         description: Platform to verify
         type: choice
         default: all
-        options: [all, native, linux, flatpak, flatpak-verify, macos, windows, audit, publish]
+        options: [all, native, linux, flatpak, flatpak-verify, macos, macos-release, windows, audit, publish]
       release_tag:
         description: Stable release tag (publish only)
         type: string
-        default: v0.2.3
+        default: v0.2.5
       windows_run:
         description: Validated Windows artifact run (publish only)
         type: string
@@ -22,7 +22,7 @@ on:
         description: Successful installed Flatpak verification run (publish only)
         type: string
       macos_run:
-        description: Validated Mac Intel and ARM artifact run (publish only)
+        description: Verified macOS package run for Intel and ARM (publish only)
         type: string
   push:
     branches: [release/first-stable]
@@ -277,7 +277,7 @@ jobs:
       QTWEBENGINE_DISABLE_SANDBOX: "1"
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
-      - run: pacman -Syu --noconfirm rust git cmake ninja clang pkgconf qt6-base qt6-declarative qt6-webengine qt6-tools qt6-5compat qt6-svg ffmpeg xdg-utils xorg-server-xvfb xorg-xauth
+      - run: pacman -Syu --noconfirm rust git cmake ninja clang pkgconf qt6-base qt6-declarative qt6-webengine qt6-tools qt6-5compat qt6-svg ffmpeg xdg-utils xorg-server-xvfb xorg-xauth xdotool openbox imagemagick strace
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -292,7 +292,16 @@ jobs:
       - run: python3 -m unittest discover -s scripts/rust/tests -p test_install_staging.py -v
       - run: PATH="/usr/lib/qt6/bin:$PATH" python3 crates/desktop/tests/check-manual-checkbox.py
       - run: cargo test --workspace --locked
+      - run: cargo test --locked -p videodock-core --test linux_recovery_launcher confirmed_install_retries_after_rename_and_sync_errors -- --ignored --exact
+      - run: cargo test --locked -p videodock-core --test linux_recovery_launcher confirmed_install_retries_after_recovery_is_killed -- --ignored --exact
+      - run: cargo test --locked -p videodock-core --test linux_recovery_launcher pair_export_retries_after_publication_sync_failure -- --ignored --exact
       - run: sh scripts/rust/build.sh
+      - run: cargo build --locked --release -p videodock-core --bin videodock-recover
+      - run: xvfb-run -a python3 crates/desktop/tests/check-interrupted-install.py "$CARGO_TARGET_DIR/release/videodock-desktop" "$CARGO_TARGET_DIR/release/videodock-recover"
+      - run: TEST_UPDATE_HANDOFF=1 xvfb-run -a python3 crates/desktop/tests/check-interrupted-install.py "$CARGO_TARGET_DIR/release/videodock-desktop" "$CARGO_TARGET_DIR/release/videodock-recover"
+      - run: xvfb-run -a -s '-screen 0 1600x1000x24' python3 crates/desktop/tests/check-pair-update-gui.py "$CARGO_TARGET_DIR/release/videodock-desktop" "$CARGO_TARGET_DIR/release/videodock-recover" "$RUNNER_TEMP/pair-update-gui.png"
+      - run: xvfb-run -a -s '-screen 0 1600x1000x24' python3 crates/desktop/tests/check-pair-update-gui.py "$CARGO_TARGET_DIR/release/videodock-desktop" "$CARGO_TARGET_DIR/release/videodock-recover" "$RUNNER_TEMP/pair-recovery-gui.png" --crash-recover
+      - run: xvfb-run -a -s '-screen 0 1600x1000x24' python3 crates/desktop/tests/check-preparing-install-gui.py "$CARGO_TARGET_DIR/release/videodock-desktop" "$CARGO_TARGET_DIR/release/videodock-recover" "$RUNNER_TEMP/preparing-install-gui.png"
       - name: Verify Linux interface in English and Russian
         run: |
           mkdir -p "$RUNNER_TEMP/linux-interface"
@@ -317,18 +326,21 @@ jobs:
         run: |
           cargo fetch --locked
           python3 LICENSES/generate-rust-licenses.py --check
-          package="$RUNNER_TEMP/VideoDock-linux-arch-x86_64"
-          mkdir -p "$package/bin" "$package/licenses"
-          install -m755 "$CARGO_TARGET_DIR/release/videodock-desktop" "$package/bin/videodock"
-          cp -R LICENSES/. "$package/licenses/"
-          cp THIRD-PARTY-NOTICES.md "$package/"
-          cp crates/desktop/attestation/bgutils/LICENSE "$package/licenses/BgUtils-MIT.txt"
-          cp crates/core/src/sabr/LICENSE.googlevideo "$package/licenses/googlevideo-MIT.txt"
-          cp crates/core/src/sabr/LICENSE.sabr-rs "$package/licenses/sabr-rs-MIT.txt"
-          ffmpeg -L > "$package/licenses/ffmpeg-license.txt" 2>&1
-          ffmpeg -buildconf > "$package/licenses/ffmpeg-buildconf.txt" 2>&1
-          printf '%s\n' 'Arch Linux x86_64 build. Install matching runtime packages: qt6-base qt6-declarative qt6-webengine qt6-5compat qt6-svg ffmpeg xdg-utils. Run bin/videodock. Other distributions require a matching build or Flatpak; this is not a portable glibc bundle.' > "$package/README.txt"
-          tar -czf "$RUNNER_TEMP/VideoDock-linux-arch-x86_64.tar.gz" -C "$RUNNER_TEMP" VideoDock-linux-arch-x86_64
+          python3 -m unittest discover -s scripts/rust/tests -p test_linux_package.py -v
+          sh scripts/rust/package-linux.sh "$CARGO_TARGET_DIR/release/videodock-desktop" \
+            "$CARGO_TARGET_DIR/release/videodock-recover" "$RUNNER_TEMP/VideoDock-linux-arch-x86_64.tar.gz"
+      - name: Verify extracted Arch package installation and GUI
+        run: |
+          mkdir -p "$RUNNER_TEMP/linux-prebuilt"
+          tar -xzf "$RUNNER_TEMP/VideoDock-linux-arch-x86_64.tar.gz" -C "$RUNNER_TEMP/linux-prebuilt"
+          xvfb-run -a -s '-screen 0 1440x1000x24' python3 crates/desktop/tests/check-prebuilt-package-gui.py \
+            "$RUNNER_TEMP/linux-prebuilt/VideoDock-linux-arch-x86_64" "$RUNNER_TEMP/linux-prebuilt/fresh.png"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: linux-prebuilt-proof
+          path: ${{ runner.temp }}/linux-prebuilt/fresh.png
+          if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: VideoDock-linux-arch-x86_64
@@ -423,7 +435,7 @@ jobs:
           key: flatpak-x64-1.99.1-${{ env.FLATPAK_SDK_COMMIT }}-${{ env.FLATPAK_BASE_COMMIT }}-${{ hashFiles('Cargo.lock', 'packaging/linux/*') }}
 
   macos:
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'native' || inputs.platform == 'macos'
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'native' || inputs.platform == 'macos' || (inputs.platform == 'macos-release' && github.actor == github.repository_owner)
     strategy:
       fail-fast: false
       matrix:
@@ -436,11 +448,21 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      VIDEODOCK_MACOS_RELEASE: ${{ inputs.platform == 'macos-release' && '1' || '0' }}
+      VIDEODOCK_MACOS_TEAM_ID: ${{ inputs.platform == 'macos-release' && vars.VIDEODOCK_MACOS_TEAM_ID || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Require an Apple Developer Team ID for release builds
+        if: inputs.platform == 'macos-release'
+        run: |
+          if [[ ! "$VIDEODOCK_MACOS_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+            echo "::error::Set the VIDEODOCK_MACOS_TEAM_ID repository variable before building a macOS release"
+            exit 1
+          fi
       - run: python3 scripts/rust/check-macos-frameworks.py
+      - run: python3 -m unittest discover -s scripts/rust/tests -p test_macos_release.py -v
       - name: Install build tools
         run: |
           brew install qt ffmpeg-full cmake ninja pkgconf
@@ -477,16 +499,34 @@ jobs:
           VIDEODOCK_MACOS_CERTIFICATE: ${{ secrets.VIDEODOCK_MACOS_CERTIFICATE }}
           VIDEODOCK_MACOS_CERT_PASSWORD: ${{ secrets.VIDEODOCK_MACOS_CERT_PASSWORD }}
         run: python3 scripts/rust/import-macos-signing.py
+      - name: Import Developer ID Application identity
+        if: inputs.platform == 'macos-release'
+        env:
+          VIDEODOCK_MACOS_DEVELOPER_CERTIFICATE: ${{ secrets.VIDEODOCK_MACOS_DEVELOPER_CERTIFICATE }}
+          VIDEODOCK_MACOS_DEVELOPER_CERT_PASSWORD: ${{ secrets.VIDEODOCK_MACOS_DEVELOPER_CERT_PASSWORD }}
+        run: python3 scripts/rust/import-macos-signing.py --developer-id
       - name: Build and verify application bundle
         id: macos-package
         env:
           VIDEODOCK_MAC_APP: ${{ runner.temp }}/VideoDock.app
         run: |
           sh scripts/rust/install.sh
+          if [[ "$VIDEODOCK_MACOS_RELEASE" == 1 ]]; then
+            python3 scripts/rust/package-macos-release.py sign "$VIDEODOCK_MAC_APP"
+          fi
           "$VIDEODOCK_MAC_APP/Contents/MacOS/ffmpeg" -version
           "$VIDEODOCK_MAC_APP/Contents/MacOS/ffprobe" -version
           PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 crates/desktop/tests/proof_worker.py "$VIDEODOCK_MAC_APP/Contents/MacOS/VideoDock" --proxy --startup
-          ditto -c -k --sequesterRsrc --keepParent "$VIDEODOCK_MAC_APP" "$RUNNER_TEMP/VideoDock-macos-${{ matrix.arch }}.zip"
+      - name: Notarize and verify macOS release ZIP
+        if: inputs.platform == 'macos-release'
+        timeout-minutes: 35
+        env:
+          VIDEODOCK_NOTARY_KEY: ${{ secrets.VIDEODOCK_NOTARY_KEY }}
+          VIDEODOCK_NOTARY_KEY_ID: ${{ secrets.VIDEODOCK_NOTARY_KEY_ID }}
+          VIDEODOCK_NOTARY_ISSUER: ${{ secrets.VIDEODOCK_NOTARY_ISSUER }}
+        run: |
+          python3 scripts/rust/package-macos-release.py package "$RUNNER_TEMP/VideoDock.app" \
+            "$RUNNER_TEMP/macos-release/VideoDock-macos-${{ matrix.arch }}.zip"
       - name: Verify native macOS automatic update and rollback
         if: always() && steps.macos-package.outcome == 'success'
         timeout-minutes: 20
@@ -512,10 +552,25 @@ jobs:
           name: macos-crash-diagnostics-${{ matrix.arch }}
           path: ${{ runner.temp }}/macos-diagnostics
           if-no-files-found: warn
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: Verify project-signed macOS release ZIP
+        id: project-signature
+        if: always() && inputs.platform != 'macos-release' && steps.macos-package.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/macos-release" "$RUNNER_TEMP/macos-extracted"
+          cd "$RUNNER_TEMP/macos-release"
+          zip="VideoDock-macos-${{ matrix.arch }}.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/VideoDock.app" "$zip"
+          ditto -x -k "$zip" "$RUNNER_TEMP/macos-extracted"
+          app="$RUNNER_TEMP/macos-extracted/VideoDock.app"
+          codesign --verify --deep --strict -R '=identifier "com.nezeronxer.videodock" and certificate leaf = H"3ffd8c9fcb44cd392aa2e22f98db38e1b4256a3c"' "$app"
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 "$GITHUB_WORKSPACE/crates/desktop/tests/proof_worker.py" "$app/Contents/MacOS/VideoDock" --startup
+          shasum -a 256 "$zip" > SHA256SUMS
+      - name: Upload verified macOS release ZIP
+        if: (success() && inputs.platform == 'macos-release') || (!cancelled() && steps.project-signature.outcome == 'success')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: VideoDock-macos-${{ matrix.arch }}
-          path: ${{ runner.temp }}/VideoDock-macos-${{ matrix.arch }}.zip
+          name: VideoDock-macos-release-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-release/
           if-no-files-found: error
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         if: always() && steps.macos-cache.outcome == 'success' && steps.macos-cache.outputs.cache-hit != 'true'
@@ -557,7 +612,9 @@ jobs:
 
       - name: Remove ephemeral signing keychain
         if: always()
-        run: security delete-keychain "$RUNNER_TEMP/videodock-signing.keychain-db" || true
+        run: |
+          security delete-keychain "$RUNNER_TEMP/videodock-developer-id.keychain-db" || true
+          security delete-keychain "$RUNNER_TEMP/videodock-signing.keychain-db" || true
 
   windows:
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'native' || inputs.platform == 'windows'

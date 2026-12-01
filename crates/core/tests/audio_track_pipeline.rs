@@ -38,6 +38,8 @@ impl Fixture {
         let mut files = BTreeMap::new();
         for (name, frequency, codec, video) in [
             ("muxed.mp4", 440, "aac", true),
+            ("muxed.webm", 440, "libvorbis", true),
+            ("muxed.ogv", 440, "libvorbis", true),
             ("original.m4a", 660, "aac", false),
             ("russian.m4a", 880, "aac", false),
             ("russian.webm", 880, "libopus", false),
@@ -56,7 +58,20 @@ impl Fixture {
                 "1",
             ]);
             if video {
-                command.args(["-c:v", "libx264", "-threads:v", "1", "-pix_fmt", "yuv420p"]);
+                command.args([
+                    "-c:v",
+                    if name.ends_with(".ogv") {
+                        "libtheora"
+                    } else if name.ends_with(".webm") {
+                        "libvpx"
+                    } else {
+                        "libx264"
+                    },
+                    "-threads:v",
+                    "1",
+                    "-pix_fmt",
+                    "yuv420p",
+                ]);
             }
             command.args([
                 "-c:a",
@@ -195,6 +210,42 @@ impl Fixture {
     }
 }
 #[tokio::test]
+async fn ogv_theora_vorbis_can_be_downloaded_as_mp4() {
+    let fixture = Fixture::new().await;
+    let mut format = fixture.format("muxed.ogv", "ogv", None, None, None, true);
+    format.video_codec = Some("theora".into());
+    format.audio_codec = Some("vorbis".into());
+    let output = fixture.run("ogv-to-mp4", vec![format], Selection::default()).await.unwrap();
+    let info = pipeline::probe(&output.path).await.unwrap();
+    let streams = info["streams"].as_array().unwrap();
+    assert!(streams.iter().any(|s| s["codec_type"] == "video" && s["codec_name"] == "h264"));
+    assert!(streams.iter().any(|s| s["codec_type"] == "audio" && s["codec_name"] == "aac"));
+}
+
+#[tokio::test]
+async fn webm_vp8_vorbis_can_be_downloaded_as_mp4() {
+    let fixture = Fixture::new().await;
+    let mut format = fixture.format("muxed.webm", "webm", None, None, None, true);
+    format.video_codec = Some("vp8".into());
+    format.audio_codec = Some("vorbis".into());
+    let output = fixture
+        .run("webm-to-mp4", vec![format], Selection::default())
+        .await
+        .unwrap();
+    let info = pipeline::probe(&output.path).await.unwrap();
+    let streams = info["streams"].as_array().unwrap();
+    assert!(
+        streams
+            .iter()
+            .any(|s| s["codec_type"] == "video" && s["codec_name"] == "h264")
+    );
+    assert!(
+        streams
+            .iter()
+            .any(|s| s["codec_type"] == "audio" && s["codec_name"] == "aac")
+    );
+}
+#[tokio::test]
 async fn selected_tracks_overlap_with_a_bounded_number_of_requests() {
     let fixture = Fixture::new().await;
     fixture.delayed.store(true, Ordering::Relaxed);
@@ -269,29 +320,89 @@ async fn automatic_viewing_language_replaces_embedded_english_with_russian() {
     let fixture = Fixture::new().await;
     let selection = serde_json::from_value(serde_json::json!({
         "container":"mkv", "preferred_audio_language":"ru-RU"
-    })).unwrap();
-    let output = fixture.run("automatic-russian", vec![
-        fixture.format("muxed.mp4", "video", Some("en.0"), Some(true), Some(true), true),
-        fixture.format("russian.m4a", "ru", Some("ru.0"), Some(false), Some(false), false),
-    ], selection).await.unwrap();
+    }))
+    .unwrap();
+    let output = fixture
+        .run(
+            "automatic-russian",
+            vec![
+                fixture.format(
+                    "muxed.mp4",
+                    "video",
+                    Some("en.0"),
+                    Some(true),
+                    Some(true),
+                    true,
+                ),
+                fixture.format(
+                    "russian.m4a",
+                    "ru",
+                    Some("ru.0"),
+                    Some(false),
+                    Some(false),
+                    false,
+                ),
+            ],
+            selection,
+        )
+        .await
+        .unwrap();
     assert_eq!(audio_streams(&output.info).len(), 1);
-    assert_eq!(packet_hashes(&output.path, 0).await,
-        packet_hashes(&fixture.root.path().join("russian.m4a"), 0).await);
-    assert!(Command::new("ffmpeg").args(["-v", "error", "-xerror", "-i"])
-        .arg(&output.path).args(["-f", "null", "-"]).status().await.unwrap().success());
+    assert_eq!(
+        packet_hashes(&output.path, 0).await,
+        packet_hashes(&fixture.root.path().join("russian.m4a"), 0).await
+    );
+    assert!(
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&output.path)
+            .args(["-f", "null", "-"])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
 }
 
 #[tokio::test]
 async fn selected_language_overrides_incorrect_source_container_metadata() {
     let fixture = Fixture::new().await;
-    let output = fixture.run("correct-language-tag", vec![
-        fixture.format("original.m4a", "ru", Some("ru.0"), Some(true), Some(true), false),
-    ], Selection { media_type: "audio".into(), container: "m4a".into(),
-        audio_bitrate: 0, audio_tracks: vec!["ru".into()], ..Default::default()
-    }).await.unwrap();
+    let output = fixture
+        .run(
+            "correct-language-tag",
+            vec![fixture.format(
+                "original.m4a",
+                "ru",
+                Some("ru.0"),
+                Some(true),
+                Some(true),
+                false,
+            )],
+            Selection {
+                media_type: "audio".into(),
+                container: "m4a".into(),
+                audio_bitrate: 0,
+                audio_tracks: vec!["ru".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     let probe = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream_tags=language", "-of", "json"])
-        .arg(&output.path).output().await.unwrap();
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream_tags=language",
+            "-of",
+            "json",
+        ])
+        .arg(&output.path)
+        .output()
+        .await
+        .unwrap();
     assert!(probe.status.success());
     let info: Value = serde_json::from_slice(&probe.stdout).unwrap();
     assert_eq!(info["streams"][0]["tags"]["language"], "rus");

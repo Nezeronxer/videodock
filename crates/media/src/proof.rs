@@ -225,7 +225,7 @@ pub(crate) async fn request(path: &Path, video_id: &str, proxy: Option<&str>) ->
         request_inner(path, video_id, proxy, bootstrap).await
     })
     .await
-    .map_err(|_| anyhow::anyhow!("Проверка Google превысила время ожидания"))?
+    .map_err(|_| AttestationRetryable::Timeout)?
 }
 async fn request_inner(
     path: &Path,
@@ -519,6 +519,25 @@ mod tests {
     #[test]
     fn proof_debug_is_opaque() {
         assert!(!format!("{:?}", response(&bytes(good()), "fixture").unwrap()).contains("YWJj"));
+    }
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn outer_timeout_requires_fresh_attestation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("videodock-proof-timeout-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("worker");
+        std::fs::write(&script, "#!/bin/sh\ncat >/dev/null\nsleep 600\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = request(&script, "fixture0001", Some("socks5://127.0.0.1:9"))
+            .await
+            .unwrap_err();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            matches!(error.downcast_ref::<AttestationRetryable>(), Some(AttestationRetryable::Timeout)),
+            "outer timeout lost its retry classification: {error}"
+        );
     }
     #[cfg(unix)]
     #[tokio::test]

@@ -135,6 +135,13 @@ pub fn choose_formats(formats: &[Format], settings: &Selection) -> Result<Vec<Fo
         .iter()
         .filter(|f| f.has_audio() && matches_codec(&f.audio_codec, &settings.audio_codec))
         .collect();
+    if candidates.is_empty()
+        && video.is_some_and(|format| format.silent)
+        && settings.audio_tracks.is_empty()
+        && (settings.audio_codec.is_empty() || settings.audio_codec.eq_ignore_ascii_case("any"))
+    {
+        return Ok(vec![video.unwrap().clone()]);
+    }
     ensure!(!candidates.is_empty(), "Нет подходящей аудиодорожки");
     let has_default_metadata = formats
         .iter()

@@ -5,6 +5,7 @@
 #include <memory>
 void initialize_webengine();
 std::unique_ptr<QGuiApplication> create_application();
+void show_installation_error(const QString &details);
 std::unique_ptr<QGuiApplication> create_proof_application(const QString &resolver_rules);
 QString application_data_directory();
 QString system_language();

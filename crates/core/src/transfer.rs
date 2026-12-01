@@ -191,6 +191,7 @@ pub async fn download_with_cookies(
     // YouTube audio CDN rejects even 4 MiB ranges while the matching video accepts them.
     const CHUNK_SIZE: u64 = 1024 * 1024;
     let mut confirmed_total = None;
+    let mut body_retries = 0;
     loop {
         ensure!(!cancel.is_cancelled(), "Загрузка приостановлена");
         let mut request_headers = headers.clone();
@@ -240,7 +241,9 @@ pub async fn download_with_cookies(
                 continue;
             }
             ensure!(
-                remote == Some(offset) && offset > 0,
+                remote == Some(offset)
+                    && offset > 0
+                    && confirmed_total.is_none_or(|total| total == offset),
                 "Сервер не подтвердил размер частичного файла"
             );
             return Ok(());
@@ -324,9 +327,10 @@ pub async fn download_with_cookies(
             .open(path)
             .await?;
         let mut last = Instant::now() - Duration::from_secs(1);
+        let mut interrupted = false;
         loop {
             let chunk = tokio::select! {_=cancel.cancelled()=>{file.flush().await?;anyhow::bail!("Загрузка приостановлена")},
-            next=response.chunk()=>next.map_err(|_|anyhow::anyhow!("Поток медиа прерван"))?};
+            next=response.chunk()=>match next { Ok(chunk) => chunk, Err(_) => { interrupted = true; break; } }};
             let Some(chunk) = chunk else { break };
             ensure!(
                 response_end.is_none_or(|end| (chunk.len() as u64) <= end.saturating_sub(offset)),
@@ -346,6 +350,20 @@ pub async fn download_with_cookies(
             }
         }
         file.flush().await?;
+        if interrupted {
+            ensure!(
+                offset > 0 && total.is_some() && body_retries < 3,
+                "Поток медиа прерван"
+            );
+            body_retries += 1;
+            confirmed_total = total;
+            saved_etag = etag;
+            tokio::select! {
+                _ = cancel.cancelled() => anyhow::bail!("Загрузка приостановлена"),
+                _ = sleep(Duration::from_millis(250 << (body_retries - 1))) => {},
+            }
+            continue;
+        }
         ensure!(
             response_end.is_none_or(|end| offset == end),
             "Медиапоток завершился до получения диапазона"

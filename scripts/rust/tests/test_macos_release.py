@@ -20,6 +20,20 @@ publisher = load('publish-release')
 
 
 class MacReleaseTests(unittest.TestCase):
+    def test_025_requires_project_signed_zip_on_both_architectures(self):
+        steps = ['Import VideoDock signing identity', 'Build and verify application bundle',
+                 'Verify native macOS interface and real Engine in English and Russian',
+                 'Verify native macOS automatic update and rollback',
+                 'Verify project-signed macOS release ZIP', 'Upload verified macOS release ZIP']
+        jobs = [{'name': f'macos ({arch}, runner)', 'steps': [
+            {'name': step, 'conclusion': 'success'} for step in steps]} for arch in ('x64', 'arm64')]
+        publisher.require_macos_release_steps(jobs, '0.2.5')
+        with self.assertRaises(RuntimeError):
+            publisher.require_macos_release_steps(jobs, '0.2.6')
+        jobs[1]['steps'][-2]['conclusion'] = 'failure'
+        with self.assertRaises(RuntimeError):
+            publisher.require_macos_release_steps(jobs, '0.2.5')
+
     def test_signs_nested_code_before_parent_and_ignores_symlinks(self):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory) / 'VideoDock.app'

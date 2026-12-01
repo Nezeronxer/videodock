@@ -10,7 +10,54 @@ use videodock_core::{
 };
 use videodock_media::{Auth, Selection, catalog::Catalog};
 
+#[tokio::test]
+#[ignore = "requires a local HTTP server serving the TikTok outro QA media"]
+async fn tiktok_outro_preserves_content_and_audio() {
+    use videodock_media::{Format, Media, Protocol};
+    let base = std::env::var("VIDEODOCK_TEST_TIKTOK_FIXTURES").unwrap();
+    let output_dir = tempfile::tempdir().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (file, end) in [
+        ("outro-positive/sample-1.mp4", 24.700),
+        ("outro-positive/sample-2.mp4", 16.400),
+        ("outro-positive/sample-3.mp4", 13.033),
+        ("outro-positive/sample-4.mp4", 9.633),
+        ("outro-positive/sample-5.mp4", 15.400),
+        ("outro-positive/sample-6.mp4", 19.100),
+        ("outro-positive/sample-7.mp4", 28.767),
+        ("outro-positive/sample-8.mp4", 10.010),
+        ("outro-check-2026-11-27/TikTok.mp4", 24.402),
+        ("media/TikTok-adaptive-audio.mp4", 148.886),
+        ("media/TikTok-reported-kitashura.mp4", 32.251),
+        ("media/TikTok-reported-shintaro.mp4", 20.250),
+    ] {
+        let format = Format { id: "source".into(), url: format!("{base}/{file}"),
+            protocol: Protocol::Http, ext: "mp4".into(), height: Some(720),
+            video_codec: Some("video".into()), audio_codec: Some("aac".into()), ..Format::default() };
+        let media = Media { title: file.replace('/', "-"), url: "https://www.tiktok.com/@fixture/video/1".into(),
+            formats: vec![format], ..Media::default() };
+        let stage = tempfile::tempdir().unwrap();
+        let output = pipeline::run(media, client.clone(), Options { selection: Selection::default(),
+            output_dir: output_dir.path().to_owned(), filename: None, tags: false,
+            skip_duplicates: false, embed_subtitles: false }, stage.path().to_owned(),
+            CancellationToken::new(), Arc::new(Limiter::new(0)), Arc::new(|_| {})).await.unwrap();
+        let duration: f64 = output.info["format"]["duration"].as_str().unwrap().parse().unwrap();
+        assert!((duration - end).abs() < 0.075, "{file}: expected {end}, got {duration}");
+        let decoded = tokio::process::Command::new("ffmpeg").args(["-v","error","-xerror","-i"])
+            .arg(&output.path).args(["-map","0:v:0","-map","0:a:0","-f","null","-"])
+            .output().await.unwrap();
+        assert!(decoded.status.success() && decoded.stderr.is_empty(), "{file}: {}",
+            String::from_utf8_lossy(&decoded.stderr));
+        println!("{file}: {duration:.3}s");
+    }
+}
+
 async fn full_sample(service: &str, address: &str, audio: bool) {
+    if service == "YouTubeOpenFilm"
+        && let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER")
+    {
+        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
+    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let started = Instant::now();
@@ -44,7 +91,16 @@ async fn full_sample(service: &str, address: &str, audio: bool) {
     let temp = tempfile::tempdir().unwrap();
     let started = Instant::now();
     let result = tokio::time::timeout(
-        Duration::from_secs(600),
+        Duration::from_secs(
+            if matches!(
+                service,
+                "NetflixOpenFilm" | "CommonsOpenFilm" | "YouTubeOpenFilm"
+            ) {
+                10800
+            } else {
+                600
+            },
+        ),
         pipeline::run(
             media,
             catalog.client(),
@@ -52,7 +108,14 @@ async fn full_sample(service: &str, address: &str, audio: bool) {
                 selection: Selection {
                     media_type: if audio { "audio" } else { "video" }.into(),
                     container: if audio { "m4a" } else { "mp4" }.into(),
-                    quality: if service.starts_with("TikTok") { 0 } else { 1080 },
+                    quality: if matches!(service, "NetflixOpenFilm" | "YouTubeOpenFilm") {
+                        240
+                    } else if service.starts_with("TikTok") {
+                        0
+                    } else {
+                        1080
+                    },
+                    format_id: (service == "TikTokDownloadVariant").then(|| "downloadAddr".into()),
                     ..Default::default()
                 },
                 output_dir: std::env::var_os("VIDEODOCK_TEST_OUTPUT_DIR")
@@ -63,7 +126,9 @@ async fn full_sample(service: &str, address: &str, audio: bool) {
                 tags: false,
                 skip_duplicates: false,
             },
-            temp.path().join("staging"),
+            std::env::var_os("VIDEODOCK_TEST_STAGING_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| temp.path().join("staging")),
             CancellationToken::new(),
             Arc::new(Limiter::new(0)),
             Arc::new(|_| {}),
@@ -103,6 +168,7 @@ async fn full_sample(service: &str, address: &str, audio: bool) {
         .unwrap();
     assert!(duration > 0.0 && result.size > 1024);
     if let Some(expected) = expected_duration.filter(|duration| *duration > 0.0) {
+        let expected = expected - result.info["tiktok_outro_seconds"].as_f64().unwrap_or(0.0);
         if (duration - expected).abs() > (expected * 0.02).max(3.0) {
             let retained = temp.keep();
             println!(
@@ -144,6 +210,43 @@ macro_rules! sample {
         }
     };
 }
+
+sample!(
+    netflix_open_full_film,
+    "NetflixOpenFilm",
+    "https://www.netflix.com/title/17017662",
+    false
+);
+sample!(
+    tiktok_download_variant_outro_probe,
+    "TikTokDownloadVariant",
+    "https://www.tiktok.com/@tiktok/video/7106594312292453675",
+    false
+);
+sample!(
+    his_girl_friday_open_full_film,
+    "NetflixOpenFilm",
+    "https://www.netflix.com/title/60003729",
+    false
+);
+sample!(
+    distributor_youtube_open_full_film,
+    "YouTubeOpenFilm",
+    "https://www.netflix.com/title/80184131",
+    false
+);
+sample!(
+    distributor_unlabelled_youtube_full_film,
+    "YouTubeOpenFilm",
+    "https://www.kinopoisk.ru/film/7724/",
+    false
+);
+sample!(
+    commons_open_full_film,
+    "CommonsOpenFilm",
+    "https://www.netflix.com/title/17512136",
+    false
+);
 
 #[tokio::test]
 #[ignore = "inspects the user-reported public page and its embedded player API"]

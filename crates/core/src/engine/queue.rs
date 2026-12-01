@@ -132,6 +132,9 @@ fn add_media(
         });
         item["channel_title"] = json!(media.channel_title);
         item["channel_id"] = json!(media.channel_id);
+        if let Some(verified) = &media.verified_youtube {
+            item["_verified_youtube"] = json!(verified);
+        }
         if let Some(subscription) = subscription {
             item["_subscription"] = json!(subscription);
         }
@@ -478,6 +481,20 @@ async fn inspect_in_context(
     }
     media.cookies = secrets::context(inner, auth_origin);
     Ok((media, catalog.client()))
+}
+fn verified_youtube_matches(saved: &videodock_media::VerifiedYoutube, media: &Media) -> bool {
+    saved.id.len() == 11
+        && saved.id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        && !saved.channel.is_empty()
+        && saved.channel.len() <= 128
+        && saved.duration.is_finite()
+        && saved.duration > 0.0
+        && media.id == saved.id
+        && media.channel_id == saved.channel
+        && !media.formats.is_empty()
+        && media.duration.is_some_and(|actual| {
+            actual.is_finite() && (actual - saved.duration).abs() <= (saved.duration * 0.02).max(3.0)
+        })
 }
 async fn parse_async(
     inner: &Arc<Inner>,
@@ -1039,7 +1056,26 @@ async fn run_job(weak: Weak<Inner>, id: String, cancel: CancellationToken) {
         let mut spec:Spec=serde_json::from_value(saved["_spec"].clone()).context("Повреждены настройки элемента")?;
         let source=secrets::source(&inner,&saved)?;
         localize_audio(&inner,&source,spec.auth_origin.as_deref(),&mut spec.selection);
-        let (mut media,client)=inspect_in_context(&inner,&source,spec.auth_origin.as_deref(),&cancel).await?;
+        let verified=serde_json::from_value::<videodock_media::VerifiedYoutube>(saved["_verified_youtube"].clone()).ok();
+        let mut cached=None;
+        if let Some(verified)=verified.as_ref()
+            && verified.id.len()==11
+            && verified.id.bytes().all(|byte|byte.is_ascii_alphanumeric()||b"-_".contains(&byte))
+        {
+            let address=format!("https://www.youtube.com/watch?v={}",verified.id);
+            if let Ok((mut candidate,client))=inspect_in_context(&inner,&address,spec.auth_origin.as_deref(),&cancel).await
+                && verified_youtube_matches(verified,&candidate)
+            {
+                candidate.title=saved["title"].as_str().unwrap_or(&candidate.title).to_owned();
+                candidate.description=format!("Открытая копия: YouTube ({}); канал подтверждён через Wikidata.",verified.id);
+                cached=Some((candidate,client));
+            }
+        }
+        ensure!(!cancel.is_cancelled(), "Загрузка отменена");
+        let (mut media,client)=match cached {
+            Some(result)=>result,
+            None=>inspect_in_context(&inner,&source,spec.auth_origin.as_deref(),&cancel).await?,
+        };
         media.url=source.clone();
         ensure!(!cancel.is_cancelled(), "Загрузка отменена");
         if matches!(media.kind,MediaKind::Playlist|MediaKind::Channel|MediaKind::Search){
@@ -1618,18 +1654,11 @@ pub(super) fn subscriptions(inner: &Arc<Inner>, action: &Value) -> Result<Value>
 }
 fn check_subscriptions(inner: &Arc<Inner>) {
     let state = lock(&inner.state).clone();
-    let period = state["settings"]["subscriptionUpdatePeriod"]
-        .as_u64()
-        .unwrap_or(86400);
     let due = state["subscriptions"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|item| {
-            item["_force_check"] == true
-                || (period > 0
-                    && now().saturating_sub(item["last_checked"].as_u64().unwrap_or(0)) >= period)
-        })
+        .filter(|item| item["_force_check"] == true)
         .map(|item| item["id"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
     for id in due {
@@ -1791,6 +1820,77 @@ if let Some(paths)=item["files"].as_array(){for path in paths.iter().filter_map(
 #[cfg(test)]
 mod user_error_tests {
     use super::*;
+    #[test]
+    fn film_job_remembers_only_verified_youtube_identity() {
+        let profile = tempfile::tempdir().unwrap();
+        let engine = Engine::new(profile.path().join("profile")).unwrap();
+        let mut value = serde_json::to_value(Media {
+            url: "https://www.kinopoisk.ru/film/42667/".into(),
+            title: "Film [YouTube]".into(),
+            ..Default::default()
+        }).unwrap();
+        value["verified_youtube"] = json!({"id":"SbJukagA0lg","channel":"UCfixture","duration":5726.0});
+        let media: Media = serde_json::from_value(value).unwrap();
+        let mut state = engine.snapshot();
+        add_media(&engine.inner, &mut state, &media, &json!({}), &defaults(), None).unwrap();
+        assert_eq!(state["jobs"][0]["_verified_youtube"], json!({
+            "id":"SbJukagA0lg","channel":"UCfixture","duration":5726.0
+        }));
+        assert!(public_state(&state)["jobs"][0]["_verified_youtube"].is_null());
+    }
+
+    #[test]
+    fn film_cache_rejects_changed_identity_duration_and_missing_formats() {
+        let saved = videodock_media::VerifiedYoutube {
+            id: "SbJukagA0lg".into(), channel: "UCfixture".into(), duration: 5726.0,
+        };
+        let media = Media {
+            id: saved.id.clone(), channel_id: saved.channel.clone(), duration: Some(5726.0),
+            formats: vec![Format::default()], ..Default::default()
+        };
+        assert!(verified_youtube_matches(&saved, &media));
+        let mut changed = media.clone();
+        changed.channel_id = "other".into();
+        assert!(!verified_youtube_matches(&saved, &changed));
+        changed = media.clone();
+        changed.id = "other".into();
+        assert!(!verified_youtube_matches(&saved, &changed));
+        changed = media.clone();
+        changed.duration = Some(3000.0);
+        assert!(!verified_youtube_matches(&saved, &changed));
+        changed = media;
+        changed.formats.clear();
+        assert!(!verified_youtube_matches(&saved, &changed));
+    }
+
+    #[test]
+    fn paused_film_keeps_verified_identity_across_engine_restart() {
+        let profile = tempfile::tempdir().unwrap();
+        let directory = profile.path().join("profile");
+        let expected = json!({"id":"SbJukagA0lg","channel":"UCfixture","duration":5726.0});
+        {
+            let engine = Engine::new(directory.clone()).unwrap();
+            let media = Media {
+                url: "https://www.kinopoisk.ru/film/42667/".into(),
+                title: "Film [YouTube]".into(),
+                verified_youtube: Some(serde_json::from_value(expected.clone()).unwrap()),
+                ..Default::default()
+            };
+            change(&engine.inner, |state| {
+                add_media(&engine.inner, state, &media, &json!({}), &defaults(), None)?;
+                state["jobs"][0]["state"] = json!("paused");
+                Ok(())
+            }).unwrap();
+            engine.finish().unwrap();
+        }
+        let engine = Engine::new(directory).unwrap();
+        let state = lock(&engine.inner.state);
+        assert_eq!(state["jobs"][0]["_verified_youtube"], expected);
+        assert_eq!(state["jobs"][0]["url"], "https://www.kinopoisk.ru/film/42667/");
+        assert_eq!(state["jobs"][0]["state"], "paused");
+        assert!(public_state(&state)["jobs"][0]["_verified_youtube"].is_null());
+    }
+
     #[test]
     fn smart_enqueue_snapshots_youtube_language_before_browser_cookie_replay() {
         let profile = tempfile::tempdir().unwrap();

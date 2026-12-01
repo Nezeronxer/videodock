@@ -100,13 +100,22 @@ def update_for(path):
             'sha256': digest, 'bytes': path.stat().st_size}
 
 
-def fixture(package, archive_path, destination, report, *, rollback=False, reject=False):
+def fixture(package, archive_path, destination, report, *, rollback=False, reject=False, migrated=False):
     destination.mkdir()
     current = destination / 'VideoDock.app'
     run(['/usr/bin/ditto', package, current], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     old_version = version(current)
     profile = destination / 'profile'
     existing, original = seed(profile)
+    if rollback:
+        partial = profile / 'staging/fixture-job/partial'
+        partial.parent.mkdir(parents=True)
+        partial.write_bytes(b'partial download')
+        lock_named_partial = partial.parent / 'LOCK'
+        lock_named_partial.write_bytes(b'partial data named LOCK')
+        unchanged = [profile / 'state.sqlite', profile / 'browser',
+                     profile / 'browser/fixture-site-data', partial, lock_named_partial]
+        inodes = [(path.stat().st_dev, path.stat().st_ino) for path in unchanged]
     before = hashlib.sha256((profile / 'state.sqlite').read_bytes()).hexdigest()
     environment = {**os.environ, 'VIDEODOCK_FIXTURE_CURRENT': str(current),
                    'VIDEODOCK_FIXTURE_ARCHIVE': str(archive_path),
@@ -134,7 +143,23 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                 assert version(current) == old_version
                 assert hashlib.sha256((profile / 'state.sqlite').read_bytes()).hexdigest() == before
                 break
-            if rollback:
+            if migrated:
+                preserved = [stage for stage in stages
+                             if (stage / 'previous.app').is_dir()
+                             and (stage / 'profile/state.sqlite').is_file()
+                             and (stage / 'update.log').is_file()
+                             and 'Профиль изменился; автоматический откат остановлен' in
+                             (stage / 'update.log').read_text(errors='replace')]
+                if preserved:
+                    assert version(current) == '999.0.0', 'Changed profile caused bundle replacement'
+                    assert version(preserved[0] / 'previous.app') == old_version
+                    assert hashlib.sha256((preserved[0] / 'profile/state.sqlite').read_bytes()).hexdigest() == before
+                    with sqlite3.connect(profile / 'state.sqlite') as database:
+                        assert database.execute('SELECT value FROM fixture_migration').fetchone() == ('committed migration',)
+                    run(['/usr/bin/codesign', '--verify', '--deep', '--strict', preserved[0] / 'previous.app'],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    break
+            elif rollback:
                 recovered = [stage for stage in stages if (stage / 'profile/state.sqlite').is_file()
                              and not (stage / 'previous.app').exists()
                              and (stage / 'update.log').is_file()
@@ -143,6 +168,11 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                 if recovered:
                     assert version(current) == old_version, 'Rollback did not restore the old bundle'
                     assert hashlib.sha256((profile / 'state.sqlite').read_bytes()).hexdigest() == before
+                    assert [(path.stat().st_dev, path.stat().st_ino) for path in unchanged] == inodes, \
+                        'Rollback replaced unchanged profile files'
+                    assert partial.read_bytes() == b'partial download'
+                    assert (recovered[0] / 'profile/staging/fixture-job/LOCK').read_bytes() == \
+                        b'partial data named LOCK'
                     break
             elif not stages and version(current) == '999.0.0':
                 assert processes(destination), 'Updated GUI did not remain alive after acknowledgment'
@@ -186,6 +216,17 @@ def main():
         archive(new, good_zip)
         fixture(package, good_zip, root / 'successful-replacement', report)
         fixture(package, good_zip, root / 'startup-rollback', report, rollback=True)
+        migrated = root / 'migration-candidate/VideoDock.app'
+        migrated.parent.mkdir()
+        run(['/usr/bin/ditto', new, migrated], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        run(['/usr/bin/clang', '-Wall', '-Wextra', '-Werror',
+             PROJECT / 'scripts/rust/tests/macos-failed-migration.c', '-lsqlite3',
+             '-o', migrated / 'Contents/MacOS/VideoDock'], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        run(['/usr/bin/codesign', '--force', '--sign', identity or 'VideoDock Self-Signed', *signing, migrated],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        migration_zip = root / 'migration-update.zip'
+        archive(migrated, migration_zip)
+        fixture(package, migration_zip, root / 'changed-profile-refusal', report, migrated=True)
         run(['/usr/bin/codesign', '--force', '--sign', '-', new],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         wrong_zip = root / 'wrong-signature.zip'
@@ -198,7 +239,8 @@ def main():
         assert not (root / 'outside-fixture').exists(), 'Traversal escaped staging'
     (report / 'result.json').write_text(json.dumps({'success': True, 'checks': [
         'signed replacement', 'real GUI startup acknowledgment', 'profile and history',
-        'existing download', 'browser and secrets preservation', 'startup rollback', 'signature rejection', 'traversal rejection']}, indent=2))
+        'existing download', 'browser and secrets preservation', 'startup rollback and unchanged profile files',
+        'changed profile refusal', 'signature rejection', 'traversal rejection']}, indent=2))
 
 
 if __name__ == '__main__':
