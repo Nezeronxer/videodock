@@ -1738,10 +1738,13 @@ fn replace_pair_and_start(
             let _ = child.kill();
             child.wait().context("Не удалось остановить новую версию")?;
         }
+        // Keep rollback available even when the rejection marker cannot be written.
+        let rejected = quarantine_archive(&profile, &update.sha256);
         drop(guards);
         drop(installation);
         restore_interrupted_install(&stage, installed_dir, &profile)
             .context("Автоматический откат не завершён; журнал и версии сохранены")?;
+        rejected.context("Прежняя версия восстановлена, но не удалось исключить повторную установку пакета")?;
         return Err(error.context("Обновление отменено; прежняя программа и профиль восстановлены"));
     }
     let (phase, identity) = inspect_install_locked(&stage, installed_dir, b".videodock-install.")?;
@@ -2793,6 +2796,8 @@ mod tests {
         assert_eq!(fs::read(&installed).unwrap(), fs::read("/usr/bin/true").unwrap());
         assert_eq!(file_sha256(&bundled).unwrap(), file_sha256(&helper).unwrap());
         assert_eq!(fs::read(profile.join("history.txt")).unwrap(), b"saved history");
+        assert!(super::super::rejected(&profile, &handoff.update).unwrap(),
+            "an update that failed startup must not be installed again");
         let restored = fs::read_dir(&lib).unwrap().filter_map(|entry| entry.ok()).find(|entry|
             entry.file_name().as_bytes().starts_with(b".videodock-restored.")).unwrap();
         assert_eq!(fs::read(restored.path().join("videodock/videodock")).unwrap(), candidate);
