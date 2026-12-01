@@ -291,7 +291,8 @@ jobs:
           key: native-arch-x64-${{ env.QT_VERSION }}-${{ hashFiles('Cargo.lock') }}
       - run: python3 -m unittest discover -s scripts/rust/tests -p test_install_staging.py -v
       - run: PATH="/usr/lib/qt6/bin:$PATH" python3 crates/desktop/tests/check-manual-checkbox.py
-      - run: cargo test --workspace --locked
+      # Process-level update fixtures keep locks and child processes alive during crash tests.
+      - run: cargo test --workspace --locked -- --test-threads=1
       - run: cargo test --locked -p videodock-core --test linux_recovery_launcher confirmed_install_retries_after_rename_and_sync_errors -- --ignored --exact
       - run: cargo test --locked -p videodock-core --test linux_recovery_launcher confirmed_install_retries_after_recovery_is_killed -- --ignored --exact
       - run: cargo test --locked -p videodock-core --test linux_recovery_launcher pair_export_retries_after_publication_sync_failure -- --ignored --exact
