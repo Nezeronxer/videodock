@@ -129,7 +129,7 @@ async fn full_sample(service: &str, address: &str, audio: bool) {
                 selection: Selection {
                     media_type: if audio { "audio" } else { "video" }.into(),
                     container: if audio { "m4a" } else { "mp4" }.into(),
-                    quality: if matches!(service, "NetflixOpenFilm" | "YouTubeOpenFilm") {
+                    quality: if matches!(service, "NetflixOpenFilm" | "YouTubeOpenFilm" | "CommonsCredit") {
                         240
                     } else if service.starts_with("TikTok") {
                         0
@@ -171,6 +171,17 @@ async fn full_sample(service: &str, address: &str, audio: bool) {
     });
     let download_seconds = started.elapsed().as_secs_f64();
     let info = pipeline::probe(&result.path).await.unwrap();
+    if service == "CommonsCredit" {
+        let tags = tokio::process::Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "format_tags=comment", "-of", "json"])
+            .arg(&result.path).output().await.unwrap();
+        assert!(tags.status.success());
+        let tags: serde_json::Value = serde_json::from_slice(&tags.stdout).unwrap();
+        let credit = tags["format"]["tags"]["comment"].as_str().unwrap();
+        assert!(credit.contains("Blender Foundation") && credit.contains("creativecommons.org/licenses/by/3.0/"));
+        assert!(credit.contains("commons.wikimedia.org/wiki/File:"));
+        assert!(info["streams"].as_array().unwrap().iter().any(|s| s["height"] == 240));
+    }
     let streams = info["streams"].as_array().unwrap();
     assert!(
         streams.iter().any(|stream| stream["codec_type"] == "audio"),
@@ -260,6 +271,12 @@ sample!(
     distributor_unlabelled_youtube_full_film,
     "YouTubeOpenFilm",
     "https://www.kinopoisk.ru/film/7724/",
+    false
+);
+sample!(
+    commons_attributed_open_film,
+    "CommonsCredit",
+    "https://www.kinopoisk.ru/film/420145/",
     false
 );
 sample!(

@@ -767,6 +767,9 @@ pub async fn run(
     } else {
         args.extend(["-map_metadata".into(), "-1".into()]);
     }
+    if let Some(credit) = &media.attribution {
+        args.extend(["-metadata".into(), format!("comment={credit}")]);
+    }
     for (index, format) in selected
         .iter()
         .filter(|format| format.has_audio())

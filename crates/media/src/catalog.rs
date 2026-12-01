@@ -444,6 +444,10 @@ impl Catalog {
                 return Ok(media);
             }
         }
+        let commons_by_3 = film["claims"]["P275"].as_array().is_some_and(|claims| {
+            claims.iter().any(|claim| claim["rank"] != "deprecated"
+                && claim["mainsnak"]["datavalue"]["value"]["id"] == "Q14947546")
+        });
         let mut tmdb_duration = None;
         let mut tmdb_checked = false;
         for claim in film["claims"]["P10"]
@@ -475,11 +479,11 @@ impl Catalog {
                 .append_pair("action", "query")
                 .append_pair("titles", &format!("File:{name}"))
                 .append_pair("prop", "videoinfo")
-                .append_pair("viprop", "url|size|metadata|extmetadata")
+                .append_pair("viprop", "url|size|metadata|extmetadata|derivatives")
                 .append_pair("format", "json");
             if let Ok(data) = self.get_json(address).await {
                 if let Some(media) = minutes.iter().find_map(|minutes| {
-                    open_commons_film(origin, name, title, minutes * 60.0, &data)
+                    open_commons_film(origin, name, title, minutes * 60.0, &data, commons_by_3)
                 }) {
                     return Ok(media);
                 }
@@ -489,7 +493,7 @@ impl Catalog {
                         tmdb_checked = true;
                     }
                     if let Some(duration) = tmdb_duration
-                        && let Some(media) = open_commons_film(origin, name, title, duration, &data)
+                        && let Some(media) = open_commons_film(origin, name, title, duration, &data, commons_by_3)
                     {
                         return Ok(media);
                     }
@@ -1046,6 +1050,7 @@ fn open_commons_film(
     title: &str,
     duration: f64,
     data: &Value,
+    commons_by_3: bool,
 ) -> Option<Media> {
     let pages = data["query"]["pages"].as_object()?;
     if pages.len() != 1 {
@@ -1057,9 +1062,24 @@ fn open_commons_film(
     }
     let info = page["videoinfo"].as_array()?.first()?;
     let metadata = &info["extmetadata"];
-    if metadata["License"]["value"].as_str() != Some("pd")
-        || metadata["Copyrighted"]["value"].as_str() != Some("False")
-        || number(&info["duration"])
+    let credit = match (metadata["License"]["value"].as_str()?, metadata["Copyrighted"]["value"].as_str()?) {
+        ("pd", "False") => None,
+        ("cc-by-3.0", "True") if commons_by_3 => {
+            let license = "https://creativecommons.org/licenses/by/3.0";
+            if metadata["LicenseUrl"]["value"].as_str()?.trim_end_matches('/') != license {
+                return None;
+            }
+            let author = metadata["Attribution"]["value"].as_str()?.trim();
+            if author.is_empty() || author.len() > 512 || author.contains(['<', '>']) || author.chars().any(char::is_control) {
+                return None;
+            }
+            let mut page = Url::parse("https://commons.wikimedia.org/wiki/").ok()?;
+            page.path_segments_mut().ok()?.pop_if_empty().push(&format!("File:{name}"));
+            Some(format!("{title} - {author}. CC BY 3.0 {license}/. {page}"))
+        }
+        _ => return None,
+    };
+    if number(&info["duration"])
             .is_none_or(|seconds| (seconds - duration).abs() > (duration * 0.02).max(3.0))
     {
         return None;
@@ -1121,6 +1141,31 @@ fn open_commons_film(
         "Открытая копия: Wikimedia Commons ({name}); источник определяется через Wikidata."
     );
     media.formats.push(stream);
+    if let Some(credit) = credit {
+        media.description.push(' ');
+        media.description.push_str(&credit);
+        media.attribution = Some(credit);
+    }
+    if has_audio && let Some(path) = url.path().strip_prefix("/wikipedia/commons/")
+        && let Some(file) = path.rsplit('/').next()
+    {
+        for item in info["derivatives"].as_array().into_iter().flatten() {
+            let Some(height) = item["height"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0) else {
+                continue;
+            };
+            let key = format!("{height}p.vp9.webm");
+            let expected = format!("https://upload.wikimedia.org/wikipedia/commons/transcoded/{path}/{file}.{key}");
+            if item["transcodekey"] != key || item["type"] != r#"video/webm; codecs="vp9, opus""# || item["src"] != expected {
+                continue;
+            }
+            let mut variant = format(origin, &key, &expected, "video/webm", false).ok()?;
+            variant.height = Some(height);
+            variant.width = item["width"].as_u64().and_then(|v| u32::try_from(v).ok());
+            variant.video_codec = Some("vp9".into());
+            variant.audio_codec = Some("opus".into());
+            media.formats.push(variant);
+        }
+    }
     Some(media)
 }
 
@@ -1564,7 +1609,7 @@ mod open_film_tests {
                 ]}]
             }]
         }}}});
-        let resolve = |data: &Value| open_commons_film(&origin, "Film.ogv", "Film", 5040.0, data);
+        let resolve = |data: &Value| open_commons_film(&origin, "Film.ogv", "Film", 5040.0, data, false);
         let media = resolve(&data).unwrap();
         assert_eq!(media.formats[0].ext, "ogv");
         assert!(media.formats[0].has_video());
@@ -1588,7 +1633,7 @@ mod open_film_tests {
                 "metadata":[{"name":"video","value":[{"name":"dataformat","value":"vp8"}]}]
             }]
         }}}});
-        let media = open_commons_film(&origin, "Oh Teacher.webm", "Oh Teacher", 360.0, &data).unwrap();
+        let media = open_commons_film(&origin, "Oh Teacher.webm", "Oh Teacher", 360.0, &data, false).unwrap();
         assert!(media.title.contains("без звука"));
         let format = &media.formats[0];
         assert!(format.has_video());
@@ -1613,8 +1658,24 @@ mod open_film_tests {
                             {"name":"video","value":[{"name":"dataformat","value":"vp8"}]}]
             }]
         }}}});
-        let resolve = |data: &Value| open_commons_film(&origin, "Film.webm", "Film", 4500.0, data);
+        let resolve = |data: &Value| open_commons_film(&origin, "Film.webm", "Film", 4500.0, data, false);
         assert_eq!(resolve(&fixture).unwrap().formats[0].size, Some(491719376));
+        let mut licensed = fixture.clone();
+        let info = &mut licensed["query"]["pages"]["1"]["videoinfo"][0];
+        info["extmetadata"] = json!({
+            "License":{"value":"cc-by-3.0"}, "Copyrighted":{"value":"True"},
+            "LicenseUrl":{"value":"https://creativecommons.org/licenses/by/3.0/"},
+            "Attribution":{"value":"Test Author"}
+        });
+        assert!(resolve(&licensed).is_none());
+        let by_3 = |data: &Value| open_commons_film(&origin, "Film.webm", "Film", 4500.0, data, true);
+        assert!(by_3(&licensed).unwrap().attribution.unwrap().contains("Test Author"));
+        for (key, value) in [("LicenseUrl", "https://example.org/by/3.0/"), ("Attribution", ""),
+                             ("Attribution", "<a href='/author'>credit</a>"), ("License", "cc-by-nc-3.0")] {
+            let mut changed = licensed.clone();
+            changed["query"]["pages"]["1"]["videoinfo"][0]["extmetadata"][key]["value"] = json!(value);
+            assert!(by_3(&changed).is_none(), "{key}");
+        }
         for (pointer, value) in [
             ("/query/pages/1/title", json!("File:Other.webm")),
             ("/query/pages/1/videoinfo/0/duration", json!(90)),

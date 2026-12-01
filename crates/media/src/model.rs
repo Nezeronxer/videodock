@@ -173,6 +173,8 @@ pub struct Media {
     pub url: String,
     pub title: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
     pub kind: MediaKind,
     pub duration: Option<f64>,
     pub thumbnail: String,
