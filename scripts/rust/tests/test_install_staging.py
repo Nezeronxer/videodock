@@ -21,6 +21,8 @@ class InstallStagingTests(unittest.TestCase):
     def install(self, platform, failure=None, existing=True, recovery=False, retry=False,
                 concurrent=False, running=None, profile_case=None, external_case=None,
                 command_case=None, desktop_case=None):
+        if platform == 'Linux' and sys.platform != 'linux':
+            self.skipTest('Linux installer exercises flock, /proc and renameat2 on the Linux CI runner')
         temporary = tempfile.TemporaryDirectory(prefix='videodock-install-test-')
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)

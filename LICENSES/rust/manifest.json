@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "295fe24315c4c20143b1d45f50e34bbdd389da54d1f39ce39eeabdcd92a03a6d",
+  "cargo_lock_sha256": "b601534fe669523f92b6264449738902bd5de9377ea50733d92afe73ada973ce",
   "packages": [
     {
       "authors": [
@@ -4032,7 +4032,7 @@
       "authors": [
         "The rust-url developers"
       ],
-      "crate_sha256": "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf",
+      "crate_sha256": "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e",
       "files": [
         {
           "path": "texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
@@ -4047,16 +4047,16 @@
           "source_path": "LICENSE-MIT"
         },
         {
-          "path": "texts/5097eb5d9442e9b66b2ed8a95f7eb8bec59570b1cb82df3709c354e7d68d346f.txt",
+          "path": "texts/a9bde0bf9ec39e7a5b18326d3943fe32d7340d56a06537dd881929fde61358c9.txt",
           "role": "source-copyright-and-grant-notices",
-          "sha256": "5097eb5d9442e9b66b2ed8a95f7eb8bec59570b1cb82df3709c354e7d68d346f"
+          "sha256": "a9bde0bf9ec39e7a5b18326d3943fe32d7340d56a06537dd881929fde61358c9"
         }
       ],
       "license_expression": "MIT OR Apache-2.0",
       "name": "form_urlencoded",
       "repository": "https://github.com/servo/rust-url",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_archive_url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.2.crate",
+      "source_archive_url": "https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.3.crate",
       "targets": [
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
@@ -4065,12 +4065,11 @@
       ],
       "upstream_vcs": {
         "git": {
-          "dirty": true,
-          "sha1": "91377f48bf35011d042aa5abef9e7f2a0a625aaa"
+          "sha1": "ad1c66cbff6e318393d872641e30589ff9687b9c"
         },
         "path_in_vcs": "form_urlencoded"
       },
-      "version": "1.2.2"
+      "version": "1.2.3"
     },
     {
       "authors": [
@@ -12999,7 +12998,7 @@
       "authors": [
         "The rust-url developers"
       ],
-      "crate_sha256": "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed",
+      "crate_sha256": "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a",
       "files": [
         {
           "path": "texts/a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
@@ -13014,16 +13013,16 @@
           "source_path": "LICENSE-MIT"
         },
         {
-          "path": "texts/e12eaeab78aa5feddf8e2a1f011a349f6a98f3ff27054420664e1c691c326c74.txt",
+          "path": "texts/f8fc1db51f8a31b83b2dd9e963783bace91e7c152cac5c0f086f9f9a82b131d6.txt",
           "role": "source-copyright-and-grant-notices",
-          "sha256": "e12eaeab78aa5feddf8e2a1f011a349f6a98f3ff27054420664e1c691c326c74"
+          "sha256": "f8fc1db51f8a31b83b2dd9e963783bace91e7c152cac5c0f086f9f9a82b131d6"
         }
       ],
       "license_expression": "MIT OR Apache-2.0",
       "name": "url",
       "repository": "https://github.com/servo/rust-url",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_archive_url": "https://static.crates.io/crates/url/url-2.5.8.crate",
+      "source_archive_url": "https://static.crates.io/crates/url/url-2.5.9.crate",
       "targets": [
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
@@ -13032,11 +13031,11 @@
       ],
       "upstream_vcs": {
         "git": {
-          "sha1": "d6ea13c5f8e7e6e627f6390161b3e185bda5e5ce"
+          "sha1": "ad1c66cbff6e318393d872641e30589ff9687b9c"
         },
         "path_in_vcs": "url"
       },
-      "version": "2.5.8"
+      "version": "2.5.9"
     },
     {
       "authors": [
