@@ -90,7 +90,7 @@ class LinuxPackageTests(unittest.TestCase):
                 self.assertTrue(package.getmember(f"{root}/licenses/GPL-3.0.txt").isfile())
                 readme = package.extractfile(f"{root}/README.txt").read().decode()
                 self.assertIn("videodock-recover", readme)
-                self.assertIn("experimental", readme)
+                self.assertIn("bin/videodock-recover --restore-install", readme)
 
 
 if __name__ == "__main__":
