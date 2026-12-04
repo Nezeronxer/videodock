@@ -431,6 +431,12 @@ sample!(
     false
 );
 sample!(
+    tiktok_reported_403,
+    "TikTok-reported-403",
+    "https://www.tiktok.com/@bsisisv5/video/7694915598815481089",
+    false
+);
+sample!(
     tumblr,
     "Tumblr",
     "https://www.tumblr.com/staff/653731604461682688/potatoes-are-neat-right-heres-one-cooking-in-a",

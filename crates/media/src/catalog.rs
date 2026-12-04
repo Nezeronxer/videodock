@@ -3642,7 +3642,8 @@ fn parse_tiktok(origin: &Url, html: &str) -> Result<Media> {
     media.channel_id = text(&item["author"], "id");
     media.channel_title = text(&item["author"], "uniqueId");
     let video = &item["video"];
-    for key in ["playAddr", "downloadAddr"] {
+    // Selection prefers the later stream on equal quality; downloadAddr can reject downloads.
+    for key in ["downloadAddr", "playAddr"] {
         if let Some(value) = video[key].as_str().filter(|v| !v.is_empty()) {
             let mut stream = format(origin, key, value, "video/mp4", false)?;
             stream.width = uint(&video["width"]).map(|v| v as u32);
@@ -4690,7 +4691,10 @@ mod tests {
         .unwrap();
         assert_eq!(media.formats.len(), 3);
         assert_eq!(media.subtitles[0].language, "en");
-        let signed = Url::parse(&media.formats[0].url).unwrap();
+        let signed = Url::parse(
+            &media.formats.iter().find(|f| f.id == "playAddr").unwrap().url,
+        )
+        .unwrap();
         assert!(
             signed
                 .query_pairs()
