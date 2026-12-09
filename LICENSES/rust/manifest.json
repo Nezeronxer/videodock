@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "81b820eacc1c65be024c2ea4707102f99874b20f5f6877925133af2fc1a70eba",
+  "cargo_lock_sha256": "17ed8cc59150eefdd7ab524797c2b073e50e2f243b5ff79b911007fcbddd48b5",
   "packages": [
     {
       "authors": [
@@ -10500,7 +10500,7 @@
     },
     {
       "authors": [],
-      "crate_sha256": "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
+      "crate_sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
       "files": [
         {
           "path": "texts/62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a.txt",
@@ -10515,16 +10515,16 @@
           "source_path": "LICENSE-MIT"
         },
         {
-          "path": "texts/ca110133c0d93d97b5db3b4668768cbb8ebae3ba3800ff71646e6030ef3eccbd.txt",
+          "path": "texts/386eadfc1e6b633046cd4ab6b86a4369c4a258b62c9c952db137119091349dda.txt",
           "role": "source-copyright-and-grant-notices",
-          "sha256": "ca110133c0d93d97b5db3b4668768cbb8ebae3ba3800ff71646e6030ef3eccbd"
+          "sha256": "386eadfc1e6b633046cd4ab6b86a4369c4a258b62c9c952db137119091349dda"
         }
       ],
       "license_expression": "MIT OR Apache-2.0",
       "name": "serde_json",
       "repository": "https://github.com/serde-rs/json",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "source_archive_url": "https://static.crates.io/crates/serde_json/serde_json-1.0.154.crate",
+      "source_archive_url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate",
       "targets": [
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
@@ -10533,11 +10533,11 @@
       ],
       "upstream_vcs": {
         "git": {
-          "sha1": "20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8"
+          "sha1": "fb0e0849a5f39efdf2847519d762fd130ec9f290"
         },
         "path_in_vcs": ""
       },
-      "version": "1.0.154"
+      "version": "1.0.157"
     },
     {
       "authors": [

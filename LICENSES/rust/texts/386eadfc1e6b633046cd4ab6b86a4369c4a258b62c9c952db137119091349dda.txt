@@ -1,4 +1,4 @@
-Source copyright/license comments reproduced from serde_json@1.0.154.
+Source copyright/license comments reproduced from serde_json@1.0.157.
 This is a conservative inventory of published package sources, including build/test/native code.
 
 Files: src/lexical/mod.rs
