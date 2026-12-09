@@ -372,7 +372,28 @@ pub(super) fn verify_debounced(inner: &Arc<Inner>) {
             tokio::select!{_ = inner.shutdown.cancelled()=>bail!("Проверка отменена"),result=youtube.account_info(&auth)=>result}
         }.await;
         if inner.auth_generation.load(Ordering::SeqCst)!=generation||inner.shutdown.is_cancelled(){return}
-        let verified=result.is_ok();let _=change(&inner,|state|{state["account"]=match &result{Ok(account)=>json!({"logged_in":true,"user_name":account.user_name,"avatar_url":account.avatar_url,"checking":false}),Err(_)=>json!({"logged_in":false,"user_name":"","avatar_url":"","checking":false})};if !verified{state["notice"]=json!("Не удалось подтвердить авторизацию YouTube. Повторите вход в браузере.");}Ok(())});
+        let _ = change(&inner, |state| {
+            const AUTH_NOTICE: &str = "Не удалось подтвердить авторизацию YouTube. Повторите вход в браузере.";
+            match &result {
+                Ok(account) => {
+                    state["account"] = json!({
+                        "logged_in": true, "user_name": account.user_name,
+                        "avatar_url": account.avatar_url, "checking": false
+                    });
+                    state["restore_youtube_login"] = json!(true);
+                    if state["notice"] == AUTH_NOTICE {
+                        state["notice"] = json!("");
+                    }
+                }
+                Err(_) => {
+                    state["account"] = json!({
+                        "logged_in": false, "user_name": "", "avatar_url": "", "checking": false
+                    });
+                    state["notice"] = json!(AUTH_NOTICE);
+                }
+            }
+            Ok(())
+        });
     });
 }
 pub(super) fn account(inner: &Arc<Inner>, action: &Value) -> Result<Value> {
@@ -390,6 +411,7 @@ pub(super) fn account(inner: &Arc<Inner>, action: &Value) -> Result<Value> {
             })?;
             inner.auth_generation.fetch_add(1, Ordering::SeqCst);
             change(inner, |state| {
+                state["restore_youtube_login"] = json!(false);
                 state["account"] = json!({"logged_in":false,"user_name":"","avatar_url":""});
                 Ok(())
             })?;
@@ -481,6 +503,21 @@ pub(super) fn account(inner: &Arc<Inner>, action: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logout_clears_the_saved_session_restore_request() {
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::new(data.path().to_owned()).unwrap();
+        change(&engine.inner, |state| {
+            state["restore_youtube_login"] = json!(true);
+            Ok(())
+        }).unwrap();
+        engine.dispatch(json!({"action": "account", "command": "logout"})).unwrap();
+        drop(engine);
+        let reopened = Engine::new(data.path().to_owned()).unwrap();
+        assert_ne!(reopened.snapshot()["restore_youtube_login"], true);
+        assert_eq!(reopened.snapshot()["account"]["logged_in"], false);
+    }
 
     #[test]
     fn browser_cookies_keep_expiry_and_are_restored_only_by_the_browser() {

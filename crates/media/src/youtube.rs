@@ -1,4 +1,3 @@
-pub use crate::proof::register_proof_worker;
 use crate::{Auth, Entry, Format, Media, MediaKind, Protocol, Subtitle, VideoProjection};
 use anyhow::{Result, anyhow, ensure};
 use rustypipe::{
@@ -49,35 +48,21 @@ impl std::fmt::Debug for AccountInfo {
     }
 }
 
-#[path = "youtube_sabr.rs"]
-mod native_sabr;
 
 pub struct YouTube {
-    proxy_url: Option<String>,
     proxy: Option<wreq::Proxy>,
 }
 
 impl YouTube {
     pub async fn new(proxy: Option<&str>) -> Result<Self> {
-        let proxy_url = proxy
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_owned);
         let proxy = proxy
             .filter(|value| !value.trim().is_empty())
             .map(|value| wreq::Proxy::all(value).map_err(|_| anyhow!("Некорректный адрес прокси")))
             .transpose()?;
-        Ok(Self { proxy, proxy_url })
+        Ok(Self { proxy })
     }
 
     async fn client(&self, auth: &Auth) -> Result<RustyPipe> {
-        self.client_identity(auth, None).await
-    }
-
-    async fn client_identity(
-        &self,
-        auth: &Auth,
-        proof: Option<&crate::proof::Proof>,
-    ) -> Result<RustyPipe> {
         ensure!(
             !auth.cookie_header.contains(['\r', '\n']),
             "Недопустимый Cookie-заголовок"
@@ -91,18 +76,13 @@ impl YouTube {
             http = http.proxy(proxy.clone());
         }
         // Credentials stay in this request's memory; disable filesystem reports and helper discovery.
-        let mut builder = RustyPipe::builder()
+        let builder = RustyPipe::builder()
             .strict()
             .no_storage()
             .no_reporter()
             .no_botguard()
             .timeout(Duration::from_secs(30))
             .n_http_retries(1);
-        if let Some(proof) = proof {
-            builder = builder
-                .user_agent(&proof.user_agent)
-                .visitor_data(&proof.visitor_data);
-        }
         let client = builder.build_with_client(http).map_err(pipe_error)?;
         if has_account_cookie(auth) {
             client
@@ -124,37 +104,6 @@ impl YouTube {
             .map_err(pipe_error)?;
         match target {
             UrlTarget::Video { id, .. } => {
-                if !has_account_cookie(auth)
-                    && let Some(worker) = crate::proof::registered_worker()
-                {
-                    let proof =
-                        crate::proof::request(worker, &id, self.proxy_url.as_deref()).await?;
-                    let attested = self.client_identity(auth, Some(&proof)).await?;
-                    let attested = self::query(&attested, auth, value)
-                        .visitor_data(&proof.visitor_data);
-                    let (raw, version) = attested
-                        .attested_player(&id, &proof.visitor_data, &proof.content_po)
-                        .await
-                        .map_err(pipe_error)?;
-                    let data: serde_json::Value = serde_json::from_str(&raw)
-                        .map_err(|_| anyhow!("Некорректный ответ YouTube"))?;
-                    if data["videoDetails"]["isLive"].as_bool() != Some(true) {
-                        let delivery = native_sabr::delivery_url(&data)?;
-                        crate::sabr::validate_url(delivery)?;
-                        let delivery = attested
-                            .decipher_stream_url(delivery)
-                            .await
-                            .map_err(pipe_error)?;
-                        return native_sabr::map(
-                            data,
-                            &id,
-                            delivery,
-                            version,
-                            proof,
-                            self.sabr_http()?,
-                        );
-                    }
-                }
                 let player = query.player(&id).await.map_err(pipe_error)?;
                 map_player(player, &query)
             }
@@ -196,25 +145,6 @@ impl YouTube {
             }
             _ => Err(anyhow!("Этот тип ссылки YouTube пока не поддерживается")),
         }
-    }
-
-    fn sabr_http(&self) -> Result<reqwest::Client> {
-        // shortcut: direct CDN HTTP/2 stalls after segments; restore after verified full downloads.
-        let mut client = reqwest::Client::builder()
-            .no_proxy()
-            .http1_only()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(20))
-            .read_timeout(Duration::from_secs(30))
-            .dns_resolver(crate::dns::resolver(self.proxy_url.is_none())?);
-        if let Some(proxy) = &self.proxy_url {
-            client = client.proxy(
-                reqwest::Proxy::all(proxy).map_err(|_| anyhow!("Некорректный прокси SABR"))?,
-            );
-        }
-        client
-            .build()
-            .map_err(|_| anyhow!("Не удалось создать транспорт SABR"))
     }
 
     pub async fn verify_auth(&self, auth: &Auth) -> Result<()> {

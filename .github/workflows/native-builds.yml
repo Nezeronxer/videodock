@@ -98,7 +98,7 @@ jobs:
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive -y "$RUNNER_TEMP"/flatpak-input/VideoDock-*-linux-x86_64.flatpak
-      - name: Verify installed Flatpak worker and visible window
+      - name: Verify installed Flatpak client and visible window
         run: |
           xvfb-run -a -s '-screen 0 1280x800x24' bash <<'SH'
           set -eu
@@ -136,7 +136,7 @@ jobs:
           flatpak run --command=ffprobe io.github.Nezeronxer.VideoDock -version > "$report/ffprobe.log" 2>&1
           printf '%s\n' '#!/bin/sh' 'exec flatpak run --env=QT_QPA_PLATFORM=offscreen --command=videodock io.github.Nezeronxer.VideoDock "$@"' > "$report/flatpak-worker"
           chmod +x "$report/flatpak-worker"
-          python3 crates/desktop/tests/proof_worker.py "$report/flatpak-worker" --proxy --startup > "$report/worker.log" 2>&1
+          python3 crates/desktop/tests/check-client-launch.py "$report/flatpak-worker" > "$report/worker.log" 2>&1
           cleanup_flatpak
           python3 - <<'PY'
           import json, os, pathlib, re, subprocess, time, uuid
@@ -319,10 +319,9 @@ jobs:
           if-no-files-found: warn
       - run: sh crates/desktop/tests/check-browser-proxy.sh
       - run: sh crates/desktop/tests/check-cookie-bridge.sh
-      - run: sh crates/desktop/tests/check-proof-boundaries.sh
       # Valid proofs require Chromium sandboxing; this root container checks IPC only.
       # Native Windows/macOS jobs also exercise the packaged WebEngine worker.
-      - run: python3 crates/desktop/tests/proof_worker.py "$CARGO_TARGET_DIR/release/videodock-desktop" --startup
+      - run: python3 crates/desktop/tests/check-client-launch.py "$CARGO_TARGET_DIR/release/videodock-desktop"
       - name: Package native Arch Linux build
         run: |
           cargo fetch --locked
@@ -400,7 +399,7 @@ jobs:
           rust_prefix=$(dirname "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")")
           python3 scripts/rust/build-flatpak.py "$RUNNER_TEMP/videodock-base" "$RUNNER_TEMP/videodock-vendor" "$rust_prefix"
           sh scripts/rust/package-flatpak.sh "$RUNNER_TEMP/videodock-base" "$HOME/.cache/videodock-flatpak/sdk-target/release/videodock-desktop" "$RUNNER_TEMP/linux-artifact"
-      - name: Verify installed Flatpak runtime and worker
+      - name: Verify installed Flatpak runtime and client
         run: |
           trap 'flatpak kill io.github.Nezeronxer.VideoDock 2>/dev/null || true' EXIT
           flatpak install --user --noninteractive -y "$RUNNER_TEMP"/linux-artifact/VideoDock-*-linux-x86_64.flatpak
@@ -417,7 +416,7 @@ jobs:
           timeout 20s systemctl --user restart xdg-desktop-portal-gtk.service
           timeout 20s systemctl --user restart xdg-desktop-portal.service
           timeout 10s gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.portal.Settings.ReadAll "['org.freedesktop.appearance']"
-          python3 crates/desktop/tests/proof_worker.py "$RUNNER_TEMP/flatpak-worker" --proxy --startup
+          python3 crates/desktop/tests/check-client-launch.py "$RUNNER_TEMP/flatpak-worker"
           SH
           sha256sum "$RUNNER_TEMP"/linux-artifact/*.flatpak > "$RUNNER_TEMP/linux-artifact/SHA256SUMS"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -517,7 +516,7 @@ jobs:
           fi
           "$VIDEODOCK_MAC_APP/Contents/MacOS/ffmpeg" -version
           "$VIDEODOCK_MAC_APP/Contents/MacOS/ffprobe" -version
-          PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 crates/desktop/tests/proof_worker.py "$VIDEODOCK_MAC_APP/Contents/MacOS/VideoDock" --proxy --startup
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 crates/desktop/tests/check-client-launch.py "$VIDEODOCK_MAC_APP/Contents/MacOS/VideoDock"
       - name: Notarize and verify macOS release ZIP
         if: inputs.platform == 'macos-release'
         timeout-minutes: 35
@@ -564,7 +563,7 @@ jobs:
           ditto -x -k "$zip" "$RUNNER_TEMP/macos-extracted"
           app="$RUNNER_TEMP/macos-extracted/VideoDock.app"
           codesign --verify --deep --strict -R '=identifier "com.nezeronxer.videodock" and certificate leaf = H"3ffd8c9fcb44cd392aa2e22f98db38e1b4256a3c"' "$app"
-          PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 "$GITHUB_WORKSPACE/crates/desktop/tests/proof_worker.py" "$app/Contents/MacOS/VideoDock" --startup
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 "$GITHUB_WORKSPACE/crates/desktop/tests/check-client-launch.py" "$app/Contents/MacOS/VideoDock"
           shasum -a 256 "$zip" > SHA256SUMS
       - name: Upload verified macOS release ZIP
         if: (success() && inputs.platform == 'macos-release') || (!cancelled() && steps.project-signature.outcome == 'success')
@@ -681,15 +680,15 @@ jobs:
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
           powershell -NoProfile -File scripts/rust/build-windows.ps1
-      - name: Verify installed worker with clean PATH
+      - name: Verify installed client with clean PATH
         id: windows-worker
         if: always() && steps.windows-candidate.outcome == 'success'
         shell: pwsh
         run: |
           $python = (Get-Command python).Source
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          & $python crates/desktop/tests/proof_worker.py "$env:CARGO_TARGET_DIR/package/VideoDock/VideoDock.exe" --proxy --startup
-          if ($LASTEXITCODE -ne 0) { throw 'Installed proof worker failed' }
+          & $python crates/desktop/tests/check-client-launch.py "$env:CARGO_TARGET_DIR/package/VideoDock/VideoDock.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed client launch check failed' }
           Compress-Archive -Path "$env:CARGO_TARGET_DIR/package/VideoDock/*" -DestinationPath "$env:RUNNER_TEMP/VideoDock-windows-x64.zip"
       - name: Diagnose Windows DNS test in isolation
         if: failure()

@@ -136,13 +136,13 @@ def validate_linux_verification(repo, number, producer, source):
     require(workflow.returncode == 0 and build_inputs_match(workflow.stdout,
             Path('.github/workflows/native-builds.yml').read_text(), ['flatpak-verify']),
             'Linux verification definition differs')
-    proof_test = subprocess.run(['git', 'show', head + ':crates/desktop/tests/proof_worker.py'], capture_output=True, text=True)
-    require(proof_test.returncode == 0 and proof_test.stdout == Path('crates/desktop/tests/proof_worker.py').read_text(),
+    proof_test = subprocess.run(['git', 'show', head + ':crates/desktop/tests/check-client-launch.py'], capture_output=True, text=True)
+    require(proof_test.returncode == 0 and proof_test.stdout == Path('crates/desktop/tests/check-client-launch.py').read_text(),
             'Verified worker assertions differ')
     jobs = api(f'repos/{repo}/actions/runs/{number}/jobs?filter=latest&per_page=100')['jobs']
     matches = [job for job in jobs if job['name'] == 'flatpak-verify']
     require(len(matches) == 1 and matches[0]['conclusion'] == 'success'
-            and succeeded(matches[0], ['Verify installed Flatpak worker and visible window']), 'Linux verification did not pass')
+            and succeeded(matches[0], ['Verify installed Flatpak client and visible window']), 'Linux verification did not pass')
     artifacts = api(f'repos/{repo}/actions/runs/{number}/artifacts?per_page=100')['artifacts']
     matches = [artifact for artifact in artifacts if artifact['name'] == 'flatpak-verification']
     require(len(matches) == 1 and not matches[0]['expired'] and 0 < matches[0]['size_in_bytes'] < 32 * 1024**2
@@ -207,14 +207,14 @@ def validate_producer(repo, number, source, kind):
                 and succeeded(matches[0], ['Prepare offline sources and writable SDK', 'Build and package against the Flatpak SDK'])
                 and all(step['conclusion'] in ('success', 'skipped', 'failure') for step in matches[0]['steps'])
                 and [step['name'] for step in matches[0]['steps'] if step['conclusion'] == 'failure']
-                    == (['Verify installed Flatpak runtime and worker'] if matches[0]['conclusion'] == 'failure' else []),
+                    == (['Verify installed Flatpak runtime and client'] if matches[0]['conclusion'] == 'failure' else []),
                 'Flatpak build gates did not pass')
         require(workflow.returncode == 0 and 'flatpak-worker" --proxy --startup' in workflow.stdout,
                 'Installed Flatpak startup/proxy coverage missing')
         result['verification'] = validate_linux_verification(repo, os.environ.get('LINUX_VERIFICATION_RUN', ''), run, source)
     elif kind == 'windows':
         needed = ['Verify Windows package staging rollback', 'Test and build Windows package',
-                  'Verify installed worker with clean PATH', 'Build Windows installer',
+                  'Verify installed client with clean PATH', 'Build Windows installer',
                   'Verify native Windows interface and real Engine in English and Russian',
                   'Verify Windows browser proxy routing',
                   'Verify automatic update installer handoff']

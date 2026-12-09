@@ -110,9 +110,6 @@ async fn sita_sings_the_blues_resolves_from_both_catalogs() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn director_genitive_film_resolves_from_both_catalogs() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     for url in [
@@ -232,9 +229,6 @@ async fn tiktok_public_download_variant_probe() {
 #[tokio::test]
 #[ignore = "public YouTube, Wikidata and distributor metadata"]
 async fn distributor_full_film_resolves_from_both_catalogs() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     for url in [
@@ -257,9 +251,6 @@ async fn distributor_full_film_resolves_from_both_catalogs() {
 #[tokio::test]
 #[ignore = "public YouTube without authentication"]
 async fn distributor_youtube_direct_probe() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let media = catalog
@@ -281,9 +272,6 @@ async fn distributor_youtube_direct_probe() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn distributor_unlabelled_full_film_resolves_from_both_catalogs() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     for url in [
@@ -306,9 +294,6 @@ async fn distributor_unlabelled_full_film_resolves_from_both_catalogs() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn white_sun_resolves_from_both_catalogs() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let direct = catalog
@@ -339,9 +324,6 @@ async fn white_sun_resolves_from_both_catalogs() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn discovered_film_resolves_from_both_catalogs() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     for url in [
@@ -364,9 +346,6 @@ async fn discovered_film_resolves_from_both_catalogs() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn discovered_single_video_film_resolves_from_kinopoisk() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let media = catalog
@@ -382,9 +361,6 @@ async fn discovered_single_video_film_resolves_from_kinopoisk() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn linked_film_without_channel_qualifier_resolves_from_kinopoisk() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let media = catalog
@@ -400,9 +376,6 @@ async fn linked_film_without_channel_qualifier_resolves_from_kinopoisk() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn unavailable_linked_video_falls_back_to_available_producer_copy() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let media = catalog
@@ -418,9 +391,6 @@ async fn unavailable_linked_video_falls_back_to_available_producer_copy() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn distributor_multiple_editions_resolve_without_mixing() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let media = catalog
@@ -441,9 +411,6 @@ async fn distributor_multiple_editions_resolve_without_mixing() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn distributor_four_part_film_resolves_in_order() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let media = catalog
@@ -464,9 +431,6 @@ async fn distributor_four_part_film_resolves_in_order() {
 #[tokio::test]
 #[ignore = "public Wikidata and YouTube metadata"]
 async fn distributor_two_part_film_resolves_in_order() {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     for url in [

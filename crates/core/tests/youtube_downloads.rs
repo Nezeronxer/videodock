@@ -11,10 +11,6 @@ use videodock_core::{
 use videodock_media::{Auth, Selection, youtube::YouTube};
 
 async fn complete_sample(id: &str, quality: u32, expected_duration: f64) {
-    if let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER") {
-        videodock_media::youtube::register_proof_worker(worker.into())
-            .expect("test proof worker registration");
-    }
     let temp = tempfile::tempdir().unwrap();
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let adapter = YouTube::new(proxy.as_deref()).await.unwrap();

@@ -1,7 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod bridge;
-mod proof;
+
 use cxx_qt_lib::{QQmlApplicationEngine, QQuickStyle, QString, QUrl};
 #[cfg(target_os = "linux")]
 fn ensure_installation_complete(lease: Option<&std::fs::File>) -> std::io::Result<()> {
@@ -39,6 +39,10 @@ fn ensure_installation_complete(lease: Option<&std::fs::File>) -> std::io::Resul
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("VideoDock {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--apply-linux-update")) {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
@@ -88,8 +92,8 @@ fn main() {
         std::process::exit(1);
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--youtube-proof")) {
-        proof::run();
-        return;
+        eprintln!("YouTube confirmation requires the interactive browser.");
+        std::process::exit(2);
     }
     #[cfg(target_os = "linux")]
     if _updated_installation.is_some() {
@@ -112,9 +116,6 @@ fn main() {
             std::env::remove_var("VIDEODOCK_LAUNCH_READY_FD");
             std::env::remove_var("VIDEODOCK_LAUNCH_DIRECTORY_FD");
         }
-    }
-    if let Ok(executable) = std::env::current_exe() {
-        let _ = videodock_media::youtube::register_proof_worker(executable);
     }
     bridge::initialize_webengine();
     let mut application = bridge::create_application();

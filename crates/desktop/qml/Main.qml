@@ -43,6 +43,7 @@ ApplicationWindow {
     property string sortKey: "date"
     property bool descending: true
     property bool browserVisible: false
+    property string restoringLoginUrl: ""
     readonly property bool hasMedia: (state.jobs || []).length + (state.subscriptions || []).length > 0
     property string localNotice: ""
     property string lastNotification: ""
@@ -361,6 +362,11 @@ ApplicationWindow {
             } catch (error) {
                 window.localNotice = String(error);
             }
+            if (window.restoringLoginUrl && (window.state.account || {}).logged_in) {
+                if (browser.targetUrl === window.restoringLoginUrl)
+                    window.browserVisible = false;
+                window.restoringLoginUrl = "";
+            }
             if (window.state.manual && !window.manualDismissed && !manualDialog.visible)
                 manualDialog.open();
 
@@ -390,6 +396,13 @@ ApplicationWindow {
             if (window.active)
                 window.updatePasteIcon();
             refresh();
+            Qt.callLater(function () {
+                if (window.state.restore_youtube_login === true
+                        && !(window.state.account || {}).logged_in && !window.browserVisible) {
+                    const reply = window.send({action: "account", command: "login"});
+                    window.restoringLoginUrl = reply.url || "";
+                }
+            });
         }
     }
 

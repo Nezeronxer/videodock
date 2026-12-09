@@ -74,11 +74,6 @@ async fn last_test_frame(input: &str, select: &str) -> Vec<u8> {
 }
 
 async fn full_sample(service: &str, address: &str, audio: bool) {
-    if service == "YouTubeOpenFilm"
-        && let Some(worker) = std::env::var_os("VIDEODOCK_TEST_PROOF_WORKER")
-    {
-        videodock_media::youtube::register_proof_worker(worker.into()).unwrap();
-    }
     let proxy = std::env::var("VIDEODOCK_TEST_PROXY").ok();
     let catalog = Catalog::new(proxy.as_deref()).unwrap();
     let started = Instant::now();

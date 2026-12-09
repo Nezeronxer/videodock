@@ -59,17 +59,6 @@ QString system_language() {
     return languages.isEmpty() ? QLocale::system().bcp47Name() : languages.first();
 }
 
-std::unique_ptr<QGuiApplication> create_proof_application(const QString &resolver_rules) {
-    static QByteArray name("videodock-proof");
-    static QByteArray marker("--webEngineArgs");
-    static QByteArray rules = QByteArray("--host-resolver-rules=") + resolver_rules.toUtf8();
-    static char *argv[] = {name.data(), marker.data(), rules.data(), nullptr};
-    static int argc = resolver_rules.isEmpty() ? 1 : 3;
-    auto application = std::make_unique<QApplication>(argc, argv);
-    QCoreApplication::setApplicationName(QStringLiteral("videodock-proof"));
-    return application;
-}
-
 namespace {
 // Chromium cannot authenticate SOCKS; Qt tunnels it without exposing upstream credentials to pages.
 class SocksBridge final : public QTcpServer {

@@ -14,7 +14,6 @@ mod ffi {
         fn initialize_webengine();
         fn create_application() -> UniquePtr<QGuiApplication>;
         fn show_installation_error(details: &QString);
-        fn create_proof_application(resolver_rules: &QString) -> UniquePtr<QGuiApplication>;
         fn application_data_directory() -> QString;
         fn system_language() -> QString;
         fn prepare_profile(directory: &QString);
@@ -23,12 +22,6 @@ mod ffi {
         fn clear_browser_cookies();
         fn install_translation(language: &QString);
         fn reference_asset(name: &QString) -> QString;
-        fn initialize_proof_runtime();
-        fn run_youtube_proof(
-            video_id: &QString,
-            proxy: &QString,
-            google_address: &QString,
-        ) -> QString;
     }
     extern "RustQt" {
         #[qobject]
@@ -111,22 +104,6 @@ pub fn create_application() -> cxx::UniquePtr<cxx_qt_lib::QGuiApplication> {
 #[cfg(target_os = "linux")]
 pub fn show_installation_error(details: &str) {
     ffi::show_installation_error(&QString::from(details));
-}
-pub fn create_proof_application(
-    resolver_rules: &str,
-) -> cxx::UniquePtr<cxx_qt_lib::QGuiApplication> {
-    ffi::create_proof_application(&QString::from(resolver_rules))
-}
-pub fn initialize_proof_runtime() {
-    ffi::initialize_proof_runtime();
-}
-pub fn run_youtube_proof(video_id: &str, proxy: &str, google_address: &str) -> String {
-    ffi::run_youtube_proof(
-        &QString::from(video_id),
-        &QString::from(proxy),
-        &QString::from(google_address),
-    )
-    .to_string()
 }
 pub fn prepare_profile() -> anyhow::Result<()> {
     let data = data_directory();
