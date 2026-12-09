@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA 'VideoDock\build' }
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '2' }
-Get-Command cargo, git, ffmpeg, ffprobe -ErrorAction Stop | Out-Null
+Get-Command cargo, git, ffmpeg, ffprobe, yt-dlp, deno -ErrorAction Stop | Out-Null
 $staging = $null
 $backup = $null
 $published = Join-Path $env:CARGO_TARGET_DIR 'package\VideoDock'
@@ -19,6 +19,8 @@ try {
     if ([BitConverter]::ToUInt16($image, $pe + 24 + 68) -ne 2) { throw 'Release executable must use the Windows GUI subsystem' }
     Copy-Item (Get-Command ffmpeg -ErrorAction Stop).Source (Join-Path $destination 'ffmpeg.exe') -Force
     Copy-Item (Get-Command ffprobe -ErrorAction Stop).Source (Join-Path $destination 'ffprobe.exe') -Force
+    Copy-Item (Get-Command yt-dlp -ErrorAction Stop).Source (Join-Path $destination 'yt-dlp.exe') -Force
+    Copy-Item (Get-Command deno -ErrorAction Stop).Source (Join-Path $destination 'deno.exe') -Force
     Copy-Item (Join-Path $project 'assets/videodock.ico') $destination -Force
     & windeployqt --release --no-compiler-runtime --include-plugins qoffscreen --qmldir (Join-Path $project 'crates\desktop\qml') (Join-Path $destination 'VideoDock.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Qt deployment failed' }

@@ -471,6 +471,21 @@ jobs:
           echo "LIBCLANG_PATH=$(xcrun --find clang | sed 's,/bin/clang$,/lib,')" >> "$GITHUB_ENV"
           rustup toolchain install 1.99.1 --profile minimal
           rustup override set 1.99.1
+      - name: Install pinned YouTube fallback tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/videodock-tools"
+          curl -fL --retry 3 https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos -o "$RUNNER_TEMP/videodock-tools/yt-dlp"
+          echo "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417  $RUNNER_TEMP/videodock-tools/yt-dlp" | shasum -a 256 -c -
+          case "$(uname -m)" in
+            arm64) deno_arch=aarch64; deno_sha=09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f ;;
+            x86_64) deno_arch=x86_64; deno_sha=a9b39ef1fb1839eb3a5c37573f3967ce43be4ea0cc0592cacec7a924b2f9e6cb ;;
+            *) exit 1 ;;
+          esac
+          curl -fL --retry 3 "https://github.com/denoland/deno/releases/download/v2.9.9/deno-${deno_arch}-apple-darwin.zip" -o "$RUNNER_TEMP/deno.zip"
+          echo "$deno_sha  $RUNNER_TEMP/deno.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/deno.zip" -d "$RUNNER_TEMP/videodock-tools"
+          chmod +x "$RUNNER_TEMP/videodock-tools/yt-dlp" "$RUNNER_TEMP/videodock-tools/deno"
+          echo "$RUNNER_TEMP/videodock-tools" >> "$GITHUB_PATH"
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: macos-cache
         with:
@@ -652,6 +667,17 @@ jobs:
           "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
           rustup toolchain install 1.99.1 --profile minimal
           rustup override set 1.99.1
+      - name: Install pinned YouTube fallback tools
+        shell: pwsh
+        run: |
+          $tools = "$env:RUNNER_TEMP/videodock-tools"
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          Invoke-WebRequest 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe' -OutFile "$tools/yt-dlp.exe"
+          if ((Get-FileHash "$tools/yt-dlp.exe" -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5') { throw 'yt-dlp checksum mismatch' }
+          Invoke-WebRequest 'https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip' -OutFile "$env:RUNNER_TEMP/deno.zip"
+          if ((Get-FileHash "$env:RUNNER_TEMP/deno.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade') { throw 'Deno checksum mismatch' }
+          Expand-Archive "$env:RUNNER_TEMP/deno.zip" $tools
+          $tools >> $env:GITHUB_PATH
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         id: windows-cache
         with:

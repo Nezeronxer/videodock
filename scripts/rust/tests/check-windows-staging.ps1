@@ -53,7 +53,7 @@ class Fixture {
     & $compiler /nologo /target:exe /platform:x64 "/out:$fixture" $source
     if ($LASTEXITCODE -ne 0) { throw 'Fixture compilation failed' }
     foreach ($name in @('vcruntime140.dll', 'msvcp140.dll')) { Copy-Item $fixture (Join-Path $crt $name) }
-    foreach ($name in @('cargo', 'git', 'ffmpeg', 'ffprobe', 'windeployqt', 'qmake')) {
+    foreach ($name in @('cargo', 'git', 'ffmpeg', 'ffprobe', 'yt-dlp', 'deno', 'windeployqt', 'qmake')) {
         Copy-Item $fixture (Join-Path $tools "$name.exe")
     }
     $env:PATH = "$tools;$env:PATH"

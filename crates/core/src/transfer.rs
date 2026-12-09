@@ -15,6 +15,17 @@ use std::{
 use tokio::{fs::OpenOptions, io::AsyncWriteExt, sync::Mutex, time::sleep};
 use tokio_util::sync::CancellationToken;
 
+#[derive(Debug)]
+pub(crate) struct MediaForbidden;
+
+impl std::fmt::Display for MediaForbidden {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Медиасервер вернул HTTP 403")
+    }
+}
+
+impl std::error::Error for MediaForbidden {}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Progress {
     pub downloaded: u64,
@@ -247,6 +258,9 @@ pub async fn download_with_cookies(
                 "Сервер не подтвердил размер частичного файла"
             );
             return Ok(());
+        }
+        if status == StatusCode::FORBIDDEN {
+            return Err(MediaForbidden.into());
         }
         ensure!(
             status.is_success(),

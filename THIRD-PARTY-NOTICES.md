@@ -42,3 +42,9 @@ Users may replace dynamically linked libraries and the separate FFmpeg tools
 with compatible modified versions. VideoDock does not impose an additional
 restriction on that replacement. This software is provided without warranty;
 the full license terms and original copyright notices govern each component.
+
+Windows and macOS packages include yt-dlp and Deno as separate programs for
+YouTube link extraction. yt-dlp is distributed under the Unlicense and Deno under
+the MIT license. Their license texts are included in `licenses/yt-dlp-Unlicense.txt`
+and `licenses/deno-MIT.txt`. Source and releases are available from
+https://github.com/yt-dlp/yt-dlp and https://github.com/denoland/deno .

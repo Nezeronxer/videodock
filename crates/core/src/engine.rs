@@ -1,3 +1,4 @@
+mod youtube_fallback;
 mod exchange;
 mod queue;
 mod secrets;

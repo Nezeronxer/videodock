@@ -78,14 +78,10 @@ fn source_kind(media: &Media) -> String {
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_else(|| "video".into())
 }
-fn localize_audio(inner: &Inner, source: &str, auth_origin: Option<&str>, selection: &mut Selection) {
-    if selection.preferred_audio_language.is_none()
-        && origin(source).as_deref() == Some("https://www.youtube.com")
-    {
-        let auth = secrets::auth_in_context(inner, "https://www.youtube.com/",
-            auth_origin.unwrap_or("https://www.youtube.com"));
-        selection.preferred_audio_language = Some(videodock_media::youtube::preferred_audio_language(
-            source, &auth, &inner.system_language));
+fn localize_audio(inner: &Inner, source: &str, settings: &Value, selection: &mut Selection) {
+    if origin(source).as_deref() == Some("https://www.youtube.com") {
+        selection.preferred_audio_language = Some(settings["language"].as_str()
+            .unwrap_or(&inner.system_language).to_owned());
     }
 }
 fn row(url: &str, title: &str, kind: &str, spec: &Spec) -> Value {
@@ -100,7 +96,7 @@ fn add_media(
     subscription: Option<&str>,
 ) -> Result<Vec<String>> {
     let mut spec = spec(settings, action)?;
-    localize_audio(inner, &media.url, spec.auth_origin.as_deref(), &mut spec.selection);
+    localize_audio(inner, &media.url, settings, &mut spec.selection);
     if media.kind == MediaKind::Audio && spec.smart && spec.selection.media_type == "video" {
         spec.selection.media_type = "audio".into();
         if ["mp4", "mkv", "webm"].contains(&spec.selection.container.as_str()) {
@@ -231,7 +227,7 @@ fn add_subscription(inner: &Inner, media: &Media, action: &Value) -> Result<Vec<
     );
     let settings = lock(&inner.state)["settings"].clone();
     let mut spec = spec(&settings, action)?;
-    localize_audio(inner, &media.url, spec.auth_origin.as_deref(), &mut spec.selection);
+    localize_audio(inner, &media.url, &settings, &mut spec.selection);
     if spec.auth_origin.is_none() {
         spec.auth_origin = origin(&media.url);
     }
@@ -342,7 +338,7 @@ pub(super) fn parse(inner: &Arc<Inner>, action: &Value) -> Result<Value> {
     if smart {
         let mut spec = spec(&settings, &json!({"_smart":true}))?;
         spec.auth_origin = origin(&source);
-        localize_audio(inner, &source, spec.auth_origin.as_deref(), &mut spec.selection);
+        localize_audio(inner, &source, &settings, &mut spec.selection);
         change(inner, |state| {
             state["manual"] = Value::Null;
             state["notice"] = json!("");
@@ -1031,7 +1027,8 @@ async fn run_job(weak: Weak<Inner>, id: String, cancel: CancellationToken) {
         if saved["_reset_stage"]==true{if staging.exists(){tokio::fs::remove_dir_all(&staging).await?;}change(&inner,|state|{job_mut(state,&id).context("Элемент удалён")?.as_object_mut().unwrap().remove("_reset_stage");Ok(())})?;}
         let mut spec:Spec=serde_json::from_value(saved["_spec"].clone()).context("Повреждены настройки элемента")?;
         let source=secrets::source(&inner,&saved)?;
-        localize_audio(&inner,&source,spec.auth_origin.as_deref(),&mut spec.selection);
+        let language_settings=lock(&inner.state)["settings"].clone();
+        localize_audio(&inner,&source,&language_settings,&mut spec.selection);
         let verified=serde_json::from_value::<videodock_media::VerifiedYoutube>(saved["_verified_youtube"].clone()).ok();
         let mut cached=None;
         if let Some(verified)=verified.as_ref()
@@ -1090,7 +1087,29 @@ if item["_parent"]==replacement{item["_parent"]=json!(id);}}
         }) as Arc<dyn Fn(crate::pipeline::PipelineProgress)+Send+Sync>};
         let _inhibit=if settings["preventSleepEnabled"]==true{Some(crate::platform::SleepGuard::new()?)}else{None};
         let needs_preview=media.thumbnail.is_empty();
-        let output=crate::pipeline::run(media,client,crate::pipeline::Options{selection,output_dir:spec.output_dir,filename:spec.filename,embed_subtitles:spec.embed_subtitles.unwrap_or(settings["embedSubtitles"]==true),tags:spec.tags.unwrap_or(settings["tagsEnabled"]==true),skip_duplicates:spec.skip_duplicates.unwrap_or(settings["skipDuplicates"]==true)},staging.clone(),cancel.clone(),inner.limiter.clone(),callback).await?;
+        let options = crate::pipeline::Options {
+            selection, output_dir: spec.output_dir, filename: spec.filename,
+            embed_subtitles: spec.embed_subtitles.unwrap_or(settings["embedSubtitles"] == true),
+            tags: spec.tags.unwrap_or(settings["tagsEnabled"] == true),
+            skip_duplicates: spec.skip_duplicates.unwrap_or(settings["skipDuplicates"] == true),
+        };
+        let fallback = if origin(&source).as_deref() == Some("https://www.youtube.com") {
+            let mut backup = media.clone();
+            backup.formats = videodock_media::choose_formats(&media.formats, &options.selection)?;
+            Some(backup)
+        } else { None };
+        let run = |media, directory| crate::pipeline::run(
+            media, client.clone(), options.clone(), directory, cancel.clone(), inner.limiter.clone(), callback.clone()
+        );
+        let output = match (run(media, staging.clone()).await, fallback) {
+            (Err(error), Some(mut backup)) if !cancel.is_cancelled() && error.is::<crate::transfer::MediaForbidden>() => {
+                let proxy = secrets::proxy(&inner)?;
+                youtube_fallback::refresh(&mut backup, proxy.as_deref(), options.selection.format_id.is_none(), &cancel).await
+                    .map_err(|cause| anyhow!("{error}. {cause}"))?;
+                run(backup, staging.join("yt-dlp")).await?
+            }
+            (result, _) => result?,
+        };
         if needs_preview {
             let directory=inner.directory.join("thumbnails");
             let image=tokio::select!{_ = cancel.cancelled()=>return Ok(Some(output)),result=crate::library::thumbnail(&output.path,&directory)=>result};
@@ -1868,7 +1887,22 @@ mod user_error_tests {
     }
 
     #[test]
-    fn smart_enqueue_snapshots_youtube_language_before_browser_cookie_replay() {
+    fn smart_youtube_audio_follows_application_language() {
+        for (language, link_language, system_language) in
+            [("ru", "en", "en-US"), ("en", "ru", "ru-RU")]
+        {
+            let profile = tempfile::tempdir().unwrap();
+            let engine = Engine::new_with_system_language(profile.path().join("profile"), system_language).unwrap();
+            engine.dispatch(json!({"action":"settings","values":{"language":language,
+                "proxyEnabled":true,"proxyType":"HTTP","proxyHost":"127.0.0.1","proxyPort":9}})).unwrap();
+            engine.dispatch(json!({"action":"parse","url":format!(
+                "https://www.youtube.com/watch?v=fixture0001&hl={link_language}")})).unwrap();
+            let state = lock(&engine.inner.state);
+            assert_eq!(state["jobs"][0]["_spec"]["selection"]["preferred_audio_language"], language);
+        }
+    }
+    #[test]
+    fn smart_enqueue_uses_application_language_instead_of_browser_cookie() {
         let profile = tempfile::tempdir().unwrap();
         let engine = Engine::new_with_system_language(profile.path().join("profile"), "en-US").unwrap();
         engine.dispatch(json!({"action":"settings","values":{"proxyEnabled":true,
@@ -1900,29 +1934,20 @@ mod user_error_tests {
         }
     }
     #[test]
-    fn youtube_audio_uses_native_system_language_and_only_scoped_live_preferences() {
+    fn youtube_audio_refreshes_old_automatic_preference() {
         let profile = tempfile::tempdir().unwrap();
-        let engine = Engine::new_with_system_language(profile.path().join("profile"), "ru-RU").unwrap();
-        let source = "https://youtu.be/fixture0001";
-        let choose = || {
-            let mut selection = Selection::default();
-            localize_audio(&engine.inner, source, None, &mut selection);
-            selection.preferred_audio_language.unwrap()
+        let engine = Engine::new_with_system_language(profile.path().join("profile"), "en-US").unwrap();
+        let settings = defaults();
+        let mut selection = Selection {
+            preferred_audio_language: Some("en".into()),
+            audio_tracks: vec!["original".into()],
+            ..Default::default()
         };
-        assert_eq!(choose(), "ru");
-        for (domain, path, expires, expected) in [
-            (".example.invalid", "/", None, "ru"),
-            (".youtube.com", "/other", None, "ru"),
-            (".youtube.com", "/", Some(1_u64), "ru"),
-            (".youtube.com", "/", None, "en"),
-        ] {
-            engine.dispatch(json!({"action":"account","command":"cookie", "name":"PREF",
-                "value":"hl=en&f6=400", "domain":domain, "path":path, "secure":true,
-                "expires":expires})).unwrap();
-            assert_eq!(choose(), expected);
-        }
+        localize_audio(&engine.inner, "https://youtu.be/fixture0001?hl=en", &settings, &mut selection);
+        assert_eq!(selection.preferred_audio_language.as_deref(), Some("ru"));
+        assert_eq!(selection.audio_tracks, vec!["original"]);
         let mut selection = Selection::default();
-        localize_audio(&engine.inner, "https://example.invalid/video.mp4", None, &mut selection);
+        localize_audio(&engine.inner, "https://example.invalid/video.mp4", &settings, &mut selection);
         assert!(selection.preferred_audio_language.is_none());
     }
     #[test]

@@ -417,7 +417,7 @@ EOF
             done
         fi
     fi
-    for tool in ffmpeg ffprobe; do
+    for tool in ffmpeg ffprobe yt-dlp deno; do
         install -m755 "$(command -v "$tool")" "$app/Contents/MacOS/$tool"
     done
     cp "$project/assets/videodock.icns" "$app/Contents/Resources/VideoDock.icns"
@@ -440,6 +440,7 @@ EOF
             fi
         fi
     done
+    codesign --force --sign "$identity" "$app/Contents/MacOS/yt-dlp" "$app/Contents/MacOS/deno"
     macdeployqt "$@" "-codesign=$identity"
     # The first pass discovers QML plugins after collecting the initial framework graph.
     macdeployqt "$app" -always-overwrite -no-plugins "-codesign=$identity"

@@ -73,6 +73,8 @@ esac
 printf "new executable" > "$CARGO_TARGET_DIR/release/videodock-desktop"''',
             'ffmpeg': '[ "$INSTALL_TEST_FAILURE" != notices ] || exit 93',
             'ffprobe': 'exit 0',
+            'yt-dlp': 'exit 0',
+            'deno': 'exit 0',
             'sync': '''if [ "$INSTALL_TEST_FAILURE" = sync_stage ]; then
     case "$2" in */.videodock-preparing-install.*)
         exec strace -e trace=syncfs -e inject=syncfs:error=EIO:when=1 /usr/bin/sync "$@";; esac
@@ -279,7 +281,7 @@ path.chmod(0o600)
             self.addCleanup(lock.close)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # Shell functions keep real Qt binaries from overriding stubs after PATH setup.
-        override_names = set(scripts) - {'uname', 'cargo', 'ffmpeg', 'ffprobe', 'git'}
+        override_names = set(scripts) - {'uname', 'cargo', 'ffmpeg', 'ffprobe', 'yt-dlp', 'deno', 'git'}
         overrides = '\n'.join(f'{name}() {{ "$INSTALL_TEST_TOOLS/{name}" "$@"; }}'
                               for name in sorted(override_names))
         command = ['sh', '-c', overrides + '\n. "$0"',

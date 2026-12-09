@@ -22,6 +22,8 @@ with tempfile.TemporaryDirectory() as directory:
         'cargo': '#!/bin/sh\nprintf "fresh binary" > "$CARGO_TARGET_DIR/release/videodock-desktop"\n',
         'ffmpeg': '#!/bin/sh\necho bundled-ffmpeg\n',
         'ffprobe': '#!/bin/sh\necho bundled-ffprobe\n',
+        'yt-dlp': '#!/bin/sh\necho bundled-yt-dlp\n',
+        'deno': '#!/bin/sh\necho bundled-deno\n',
         'macdeployqt': '#!/bin/sh\nmkdir -p "$1/Contents/Frameworks"\n: > "$1/Contents/Frameworks/libdependency.dylib"\nprintf "%s\\n" "$@" >> "$PACKAGE_CALLS"\n',
         'plutil': '#!/bin/sh\nexit 0\n',
         'codesign': '#!/bin/sh\nprintf "%s\\n" "$*" >> "$PACKAGE_SIGN_CALLS"\n',
@@ -37,7 +39,7 @@ with tempfile.TemporaryDirectory() as directory:
     env = dict(os.environ, HOME=str(home), CARGO_TARGET_DIR=str(target), VIDEODOCK_MAC_APP=str(app), PACKAGE_CALLS=str(root / 'calls'), PACKAGE_SIGN_CALLS=str(root / 'sign-calls'), PACKAGE_REPAIR_CALLS=str(root / 'repair-calls'), PACKAGE_TEST_TOOLS=str(tools), PATH=str(tools) + os.pathsep + os.environ['PATH'])
     # Keep a real Homebrew Qt installation from shadowing this test's stubs.
     overrides = '\n'.join(f'{name}() {{ "$PACKAGE_TEST_TOOLS/{name}" "$@"; }}'
-                          for name in scripts if name not in ('uname', 'cargo', 'ffmpeg', 'ffprobe'))
+                          for name in scripts if name not in ('uname', 'cargo', 'ffmpeg', 'ffprobe', 'yt-dlp', 'deno'))
     installer = ['sh', '-c', overrides + '\n. "$0"', str(project / 'scripts/rust/install.sh')]
     subprocess.run(installer, env=env, check=True, capture_output=True)
     assert app.is_dir(), 'Installer ignored its isolated staging destination'
@@ -56,6 +58,8 @@ with tempfile.TemporaryDirectory() as directory:
     for name in ('ffmpeg', 'ffprobe'):
         assert (app / 'Contents/MacOS' / name).is_file(), f'{name} was not bundled'
         assert '-executable=' + str(staged_app / 'Contents/MacOS' / name) in (root / 'calls').read_text()
+    for name in ('yt-dlp', 'deno'):
+        assert (app / 'Contents/MacOS' / name).is_file(), f'{name} was not bundled'
     with (app / 'Contents/Info.plist').open('rb') as source:
         info = plistlib.load(source)
         assert info['CFBundleExecutable'] == 'VideoDock'
