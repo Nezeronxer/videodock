@@ -1101,8 +1101,12 @@ if item["_parent"]==replacement{item["_parent"]=json!(id);}}
         let run = |media, directory| crate::pipeline::run(
             media, client.clone(), options.clone(), directory, cancel.clone(), inner.limiter.clone(), callback.clone()
         );
-        let first_run: anyhow::Result<crate::pipeline::Output> = Err(crate::transfer::MediaForbidden.into());
-        eprintln!("QA: injected MediaForbidden before initial pipeline");
+        let first_run: anyhow::Result<crate::pipeline::Output> = if fallback.is_some() {
+            eprintln!("QA: injected MediaForbidden before initial pipeline");
+            Err(crate::transfer::MediaForbidden.into())
+        } else {
+            run(media, staging.clone()).await
+        };
         let output = match (first_run, fallback) {
             (Err(error), Some(mut backup)) if !cancel.is_cancelled() && error.is::<crate::transfer::MediaForbidden>() => {
                 let proxy = secrets::proxy(&inner)?;
