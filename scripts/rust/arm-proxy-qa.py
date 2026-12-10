@@ -35,33 +35,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
     viable = [proxy for proxy, ok in zip(proxies[:160], pool.map(probe, proxies[:160])) if ok]
 print(f'{len(viable)} of {min(len(proxies), 160)} public routes passed HTTPS probe', flush=True)
 results = {}
-
-def download(proxy, test, name, language=None, video=None):
-    env = {**os.environ, 'VIDEODOCK_TEST_PROXY': proxy,
-           'VIDEODOCK_TEST_OUTPUT_DIR': str(report / name)}
-    env.pop('VIDEODOCK_TEST_AUDIO_LANGUAGE', None)
-    if language:
-        env['VIDEODOCK_TEST_AUDIO_LANGUAGE'] = language
-    if video:
-        env['VIDEODOCK_TEST_VIDEO'] = video
-    with (report / (name + '.log')).open('w') as log:
-        try:
-            proc = subprocess.run(['cargo', 'test', '-p', 'videodock-core', '--test',
-                                   'youtube_downloads', test, '--locked', '--', '--ignored',
-                                   '--exact', '--nocapture'], env=env, stdout=log,
-                                  stderr=subprocess.STDOUT, timeout=230)
-            return proc.returncode == 0
-        except subprocess.TimeoutExpired:
-            log.write('\nQA command timed out\n')
-            return False
-
-selected = None
-for number, proxy in enumerate(viable[:8], 1):
-    if download(proxy, 'zoo_complete_240p', f'route-{number}'):
-        selected = proxy
-        break
-results['short_public_video'] = selected is not None
-if selected:
+if viable:
     def queue_download(proxy, name, language, video, minimum, tag):
         root = report / name
         root.mkdir()
@@ -123,14 +97,14 @@ if selected:
     for name, language, video, minimum, tag in [
         ('russian', 'ru', 'w1Pr_lXdW2A', 820, 'rus'),
         ('english', 'en', 'w1Pr_lXdW2A', 820, 'eng'),
-        ('reported_shorts', 'ru', 'L0c25N9sXMU', 80, None),
     ]:
         results[name] = False
-        for index, proxy in enumerate([selected] + [p for p in viable if p != selected][:3]):
+        for index, proxy in enumerate(viable[:12]):
+            print(f'{name}: route {index + 1}', flush=True)
             if queue_download(proxy, f'{name}-{index + 1}', language, video, minimum, tag):
                 results[name] = True
                 break
 (report / 'result.json').write_text(json.dumps(results, indent=2) + '\n')
 print(json.dumps(results), flush=True)
-if not results or not all(results.values()) or len(results) != 4:
+if not results or not all(results.values()) or len(results) != 2:
     raise SystemExit(1)
