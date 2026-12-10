@@ -182,7 +182,23 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                     run(['/usr/bin/codesign', '--verify', '--deep', '--strict', preserved[0] / 'previous.app'],
                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                     stage = preserved[0]
-                    run([stage / 'Recovery.app/Contents/MacOS/VideoDock', '--recover-macos-update', stage], timeout=60)
+                    recovery = subprocess.Popen([
+                        str(stage / 'Recovery.app/Contents/MacOS/VideoDock'),
+                        '--recover-macos-update', str(stage)])
+                    try:
+                        try:
+                            result = recovery.wait(timeout=60)
+                        except subprocess.TimeoutExpired:
+                            with (report / (destination.name + '-recovery-sample.log')).open('w') as output:
+                                subprocess.run(['/usr/bin/sample', str(recovery.pid), '3'],
+                                               stdout=output, stderr=subprocess.STDOUT,
+                                               timeout=20, check=False)
+                            result = recovery.wait(timeout=240)
+                        assert result == 0, f'Recovery exited with status {result}'
+                    finally:
+                        if recovery.poll() is None:
+                            recovery.kill()
+                            recovery.wait()
                     assert (stage / 'outcome').read_text().endswith(' review') and version(current) == '999.0.0'
                     with sqlite3.connect(profile / 'state.sqlite') as database:
                         assert database.execute('SELECT value FROM fixture_migration').fetchone() == ('committed migration',)
