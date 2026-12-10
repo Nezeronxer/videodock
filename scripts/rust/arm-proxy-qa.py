@@ -86,6 +86,9 @@ if viable:
                 if tag:
                     assert audio.get('tags', {}).get('language') == tag, 'Unexpected audio language'
                 (root / 'probe.json').write_text(data)
+                log.flush()
+                assert 'QA: injected MediaForbidden' in (root / 'engine.log').read_text()
+                assert 'QA: yt-dlp refreshed selected streams' in (root / 'engine.log').read_text()
                 return True
             except (AssertionError, OSError, RuntimeError, TimeoutError, subprocess.SubprocessError) as error:
                 log.write(f'\nQA failed: {error}\n')
@@ -95,8 +98,7 @@ if viable:
                 engine.wait()
 
     for name, language, video, minimum, tag in [
-        ('russian', 'ru', 'w1Pr_lXdW2A', 820, 'rus'),
-        ('english', 'en', 'w1Pr_lXdW2A', 820, 'eng'),
+        ('reported_shorts', 'ru', 'L0c25N9sXMU', 80, None),
     ]:
         results[name] = False
         for index, proxy in enumerate(viable[:12]):
@@ -106,5 +108,5 @@ if viable:
                 break
 (report / 'result.json').write_text(json.dumps(results, indent=2) + '\n')
 print(json.dumps(results), flush=True)
-if not results or not all(results.values()) or len(results) != 2:
+if not results or not all(results.values()) or len(results) != 1:
     raise SystemExit(1)

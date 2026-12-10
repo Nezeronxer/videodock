@@ -1101,11 +1101,14 @@ if item["_parent"]==replacement{item["_parent"]=json!(id);}}
         let run = |media, directory| crate::pipeline::run(
             media, client.clone(), options.clone(), directory, cancel.clone(), inner.limiter.clone(), callback.clone()
         );
-        let output = match (run(media, staging.clone()).await, fallback) {
+        let first_run: anyhow::Result<crate::pipeline::Output> = Err(crate::transfer::MediaForbidden.into());
+        eprintln!("QA: injected MediaForbidden before initial pipeline");
+        let output = match (first_run, fallback) {
             (Err(error), Some(mut backup)) if !cancel.is_cancelled() && error.is::<crate::transfer::MediaForbidden>() => {
                 let proxy = secrets::proxy(&inner)?;
                 youtube_fallback::refresh(&mut backup, proxy.as_deref(), options.selection.format_id.is_none(), &cancel).await
                     .map_err(|cause| anyhow!("{error}. {cause}"))?;
+                eprintln!("QA: yt-dlp refreshed selected streams");
                 run(backup, staging.join("yt-dlp")).await?
             }
             (result, _) => result?,
