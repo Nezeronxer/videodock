@@ -28,6 +28,7 @@ class MacReleaseTests(unittest.TestCase):
         jobs = [{'name': f'macos ({arch}, runner)', 'steps': [
             {'name': step, 'conclusion': 'success'} for step in steps]} for arch in ('x64', 'arm64')]
         publisher.require_macos_release_steps(jobs, '0.2.5')
+        publisher.require_macos_release_steps(jobs, '0.2.8')
         with self.assertRaises(RuntimeError):
             publisher.require_macos_release_steps(jobs, '0.2.6')
         jobs[1]['steps'][-2]['conclusion'] = 'failure'
