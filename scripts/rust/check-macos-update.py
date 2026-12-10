@@ -210,6 +210,15 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                 break
             time.sleep(0.2)
         else:
+            diagnostics = report / (destination.name + '-processes.log')
+            with diagnostics.open('w') as output:
+                subprocess.run(['/bin/ps', '-axo', 'pid,ppid,state,etime,command'],
+                               stdout=output, stderr=subprocess.STDOUT, check=False)
+                for pid in processes(destination):
+                    output.write(f'\nSample of fixture process {pid}\n')
+                    output.flush()
+                    subprocess.run(['/usr/bin/sample', str(pid), '3'], stdout=output,
+                                   stderr=subprocess.STDOUT, timeout=20, check=False)
             raise AssertionError('Native update handoff did not reach the expected result')
         assert_profile(profile, existing, original)
         run(['/usr/bin/codesign', '--verify', '--deep', '--strict', current],
