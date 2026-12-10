@@ -7,7 +7,7 @@ permissions:
 jobs:
   verify:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       CARGO_BUILD_JOBS: 2
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -38,7 +38,9 @@ jobs:
             ~/.cargo/registry
           key: native-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('Cargo.lock') }}
       - name: Build real core test
-        run: cargo test -p videodock-core --test youtube_downloads --locked --no-run
+        run: |
+          cargo test -p videodock-core --test youtube_downloads --locked --no-run
+          cargo build -p videodock-core --example ui_engine --locked
       - name: Exercise public YouTube downloads through a temporary public proxy
         run: python3 scripts/rust/arm-proxy-qa.py "$RUNNER_TEMP/arm-proxy-qa"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
