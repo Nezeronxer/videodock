@@ -4,7 +4,8 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import select
+import queue
+import threading
 import subprocess
 import sys
 import time
@@ -42,16 +43,23 @@ if viable:
         output = root / 'output'
         output.mkdir()
         address = urllib.parse.urlsplit(proxy)
-        executable = Path(os.environ['CARGO_TARGET_DIR']) / 'debug/examples/ui_engine'
+        executable = Path(os.environ['CARGO_TARGET_DIR']) / ('debug/examples/ui_engine.exe' if os.name == 'nt' else 'debug/examples/ui_engine')
         with (root / 'engine.log').open('w') as log:
             engine = subprocess.Popen([str(executable), str(root / 'profile')], stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
+                                      stdout=subprocess.PIPE, stderr=log, text=True, encoding='utf-8', bufsize=1)
+            replies = queue.Queue()
+            def read_replies():
+                for line in engine.stdout:
+                    replies.put(line)
+            threading.Thread(target=read_replies, daemon=True).start()
             def request(data):
                 engine.stdin.write(json.dumps(data) + '\n')
                 engine.stdin.flush()
-                if not select.select([engine.stdout], [], [], 120)[0]:
+                try:
+                    line = replies.get(timeout=120)
+                except queue.Empty:
                     raise TimeoutError('Engine did not answer')
-                result = json.loads(engine.stdout.readline())
+                result = json.loads(line)
                 if result['result'].get('error'):
                     raise RuntimeError(result['result']['error'])
                 return result['snapshot']

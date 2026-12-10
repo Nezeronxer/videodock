@@ -1,4 +1,4 @@
-name: ARM YouTube route verification
+name: Windows YouTube fallback verification
 on:
   workflow_dispatch:
 permissions:
@@ -6,8 +6,8 @@ permissions:
   actions: read
 jobs:
   verify:
-    runs-on: macos-15
-    timeout-minutes: 80
+    runs-on: windows-2022
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: 2
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -15,20 +15,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Restore tested ARM package
+      - name: Restore tested Windows package
         uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
         with:
-          name: VideoDock-macos-release-arm64
+          name: VideoDock-windows-x64
           path: ${{ runner.temp }}/package
-          run-id: 48533235741
+          run-id: 48401565567
           github-token: ${{ github.token }}
-      - name: Prepare tools and source
+      - name: Prepare package and Rust
+        shell: pwsh
         run: |
-          cd "$RUNNER_TEMP/package"
-          shasum -a 256 -c SHA256SUMS
-          ditto -x -k VideoDock-macos-arm64.zip "$RUNNER_TEMP/app"
-          codesign --verify --deep --strict "$RUNNER_TEMP/app/VideoDock.app"
-          echo "$RUNNER_TEMP/app/VideoDock.app/Contents/MacOS" >> "$GITHUB_PATH"
+          $zip = Get-ChildItem "$env:RUNNER_TEMP/package" -Recurse -Filter 'VideoDock-windows-x64.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'Package zip missing' }
+          if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c331ec29177f030c78faa4c32305b563c27c2b203b184c3c8227e40d63b0bb37') { throw 'Package checksum mismatch' }
+          Expand-Archive $zip.FullName "$env:RUNNER_TEMP/app"
+          "$env:RUNNER_TEMP/app" >> $env:GITHUB_PATH
           rustup toolchain install 1.99.1 --profile minimal
           rustup override set 1.99.1
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -37,13 +38,18 @@ jobs:
             ${{ github.workspace }}/target
             ~/.cargo/registry
           key: native-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('Cargo.lock') }}
-      - name: Build real core test
-        run: cargo build -p videodock-core --example ui_engine --locked
-      - name: Exercise public YouTube downloads through a temporary public proxy
-        run: python3 scripts/rust/arm-proxy-qa.py "$RUNNER_TEMP/arm-proxy-qa"
+      - name: Build instrumented core
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          cargo build -p videodock-core --example ui_engine --locked
+      - name: Exercise YouTube fallback using public test routes
+        shell: pwsh
+        run: python scripts/rust/arm-proxy-qa.py "$env:RUNNER_TEMP/windows-fallback-qa"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: arm-proxy-qa
-          path: ${{ runner.temp }}/arm-proxy-qa
+          name: windows-fallback-qa
+          path: ${{ runner.temp }}/windows-fallback-qa
           if-no-files-found: warn
