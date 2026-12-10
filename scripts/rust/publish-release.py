@@ -136,9 +136,11 @@ def validate_linux_verification(repo, number, producer, source):
     require(workflow.returncode == 0 and build_inputs_match(workflow.stdout,
             Path('.github/workflows/native-builds.yml').read_text(), ['flatpak-verify']),
             'Linux verification definition differs')
-    proof_test = subprocess.run(['git', 'show', head + ':crates/desktop/tests/check-client-launch.py'], capture_output=True, text=True)
-    require(proof_test.returncode == 0 and proof_test.stdout == Path('crates/desktop/tests/check-client-launch.py').read_text(),
-            'Verified worker assertions differ')
+    for test in ('check-client-launch.py', 'check-flatpak-proxy.py'):
+        path = 'crates/desktop/tests/' + test
+        proof_test = subprocess.run(['git', 'show', head + ':' + path], capture_output=True, text=True)
+        require(proof_test.returncode == 0 and proof_test.stdout == Path(path).read_text(),
+                'Verified client assertions differ')
     jobs = api(f'repos/{repo}/actions/runs/{number}/jobs?filter=latest&per_page=100')['jobs']
     matches = [job for job in jobs if job['name'] == 'flatpak-verify']
     require(len(matches) == 1 and matches[0]['conclusion'] == 'success'
@@ -160,7 +162,7 @@ def validate_linux_verification(repo, number, producer, source):
         value = json.loads(report.read_text())
     keys = {'version', 'producer_run_id', 'source_sha', 'artifact_id', 'artifact_digest', 'package_name',
             'package_sha256', 'worker_proxy', 'worker_startup', 'gui_visible'}
-    require(isinstance(value, dict) and set(value) == keys and type(value['version']) is int and value['version'] == 1,
+    require(isinstance(value, dict) and set(value) == keys and type(value['version']) is int and value['version'] == 2,
             'Invalid verification manifest')
     require(type(value['producer_run_id']) is int and value['producer_run_id'] == producer['id']
             and value['source_sha'] == producer['head_sha'], 'Verification producer mismatch')
@@ -209,8 +211,8 @@ def validate_producer(repo, number, source, kind):
                 and [step['name'] for step in matches[0]['steps'] if step['conclusion'] == 'failure']
                     == (['Verify installed Flatpak runtime and client'] if matches[0]['conclusion'] == 'failure' else []),
                 'Flatpak build gates did not pass')
-        require(workflow.returncode == 0 and 'flatpak-worker" --proxy --startup' in workflow.stdout,
-                'Installed Flatpak startup/proxy coverage missing')
+        require('check-client-launch.py "$RUNNER_TEMP/flatpak-worker"' in workflow.stdout,
+                'Installed Flatpak client coverage missing')
         result['verification'] = validate_linux_verification(repo, os.environ.get('LINUX_VERIFICATION_RUN', ''), run, source)
     elif kind == 'windows':
         needed = ['Verify Windows package staging rollback', 'Test and build Windows package',

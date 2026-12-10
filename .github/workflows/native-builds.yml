@@ -91,7 +91,7 @@ jobs:
       - name: Install only the tested runtime package
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak dbus-user-session xvfb xauth x11-utils xdg-desktop-portal-gtk
+          sudo apt-get install -y flatpak dbus-user-session xvfb xauth x11-utils xdotool xdg-desktop-portal-gtk
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
@@ -137,6 +137,8 @@ jobs:
           printf '%s\n' '#!/bin/sh' 'exec flatpak run --env=QT_QPA_PLATFORM=offscreen --command=videodock io.github.Nezeronxer.VideoDock "$@"' > "$report/flatpak-worker"
           chmod +x "$report/flatpak-worker"
           python3 crates/desktop/tests/check-client-launch.py "$report/flatpak-worker" > "$report/worker.log" 2>&1
+          cleanup_flatpak
+          python3 crates/desktop/tests/check-flatpak-proxy.py "$report"
           cleanup_flatpak
           python3 - <<'PY'
           import json, os, pathlib, re, subprocess, time, uuid
@@ -214,8 +216,9 @@ jobs:
                   with (report / 'gui-app.log').open('r+b') as stream: stream.truncate(min(stream.seek(0, 2), 65536))
           metadata = json.loads((report / 'input.json').read_text())
           assert set(metadata) == {'version', 'producer_run_id', 'source_sha', 'artifact_id', 'artifact_digest', 'package_name', 'package_sha256'}
-          (report / 'verification.json').write_text(json.dumps({**metadata, 'worker_proxy': True, 'worker_startup': True, 'gui_visible': True}, indent=2) + '\n')
-          print('Installed Flatpak worker, startup and owned visible window PASS')
+          assert json.loads((report / 'proxy-result.json').read_text())['passed'] is True
+          (report / 'verification.json').write_text(json.dumps({**metadata, 'version': 2, 'worker_proxy': True, 'worker_startup': True, 'gui_visible': True}, indent=2) + '\n')
+          print('Installed Flatpak proxy download, startup and owned visible window PASS')
           PY
           SH
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
