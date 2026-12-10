@@ -46,6 +46,11 @@ jobs:
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
           cargo build -p videodock-core --example ui_engine --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-injected-engine
+          path: ${{ github.workspace }}/target/debug/examples/ui_engine.exe
+          if-no-files-found: error
       - name: Exercise YouTube fallback using public test routes
         shell: pwsh
         run: python scripts/rust/arm-proxy-qa.py "$env:RUNNER_TEMP/windows-fallback-qa"
