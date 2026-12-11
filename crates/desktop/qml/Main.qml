@@ -25,6 +25,7 @@ ApplicationWindow {
 
     readonly property alias theme: colors
     readonly property color green: colors.accent
+    readonly property bool motionEnabled: settings.reduceMotion !== true
     property bool searchVisible: false
 
     UiTheme {
@@ -280,9 +281,10 @@ ApplicationWindow {
 
     function listRows() {
         var rows = activeTab === "Subscriptions" ? (state.subscriptions || []) : (state.jobs || []);
+        const query = search.toLowerCase();
         return rows.filter(function (j) {
             var matches = activeTab === "All" || activeTab === "Subscriptions" || (activeTab === "Video" && j.kind === "video") || (activeTab === "Audio" && j.kind === "audio") || (activeTab === "Playlists" && j.kind === "playlist") || (activeTab === "Channels" && j.kind === "channel");
-            return matches && (!search || ((j.title || "") + " " + (j.url || "")).toLowerCase().indexOf(search.toLowerCase()) >= 0);
+            return matches && (!query || ((j.title || "") + " " + (j.url || "")).toLowerCase().indexOf(query) >= 0);
         }).map(function (job, order) {
             return {job: job, order: order};
         }).sort(function (a, b) {
@@ -407,7 +409,8 @@ ApplicationWindow {
     }
 
     Timer {
-        interval: 250
+        interval: !window.visible || window.visibility === Window.Minimized ? 1500
+                  : (window.state.jobs || []).some(job => ["parsing", "queued", "downloading", "processing"].includes(job.state)) ? 250 : 750
         running: true
         repeat: true
         onTriggered: backend.refresh()
@@ -469,7 +472,17 @@ ApplicationWindow {
                 Button {
 
                     palette.dark: window.theme.accent
+                    id: pasteButton
                     objectName: "pasteButton"
+                    palette.highlightedText: window.theme.accentText
+                    background: Rectangle {
+                        radius: 10
+                        color: pasteButton.down ? Qt.darker(window.green, 1.18)
+                             : pasteButton.hovered ? Qt.lighter(window.green, 1.08) : window.green
+                        border.width: pasteButton.visualFocus ? 2 : 0
+                        border.color: window.theme.text
+                        Behavior on color { enabled: window.motionEnabled; ColorAnimation { duration: 100 } }
+                    }
                     text: qsTr("Paste Link")
                     icon.source: window.pasteIcon
                     icon.color: window.theme.accentText
@@ -494,6 +507,7 @@ ApplicationWindow {
                         implicitHeight: 24
                         radius: 12
                         color: smartSwitch.checked ? window.green : window.theme.button
+                        Behavior on color { enabled: window.motionEnabled; ColorAnimation { duration: 130 } }
                         border.width: smartSwitch.visualFocus ? 2 : 0
                         border.color: window.theme.text
                         Rectangle {
@@ -503,7 +517,7 @@ ApplicationWindow {
                             height: 20
                             radius: 10
                             color: window.theme.accentText
-                            Behavior on x { NumberAnimation { duration: 150 } }
+                            Behavior on x { enabled: window.motionEnabled; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                             ColorImage {
                                 anchors.centerIn: parent
                                 width: 16
@@ -631,10 +645,12 @@ ApplicationWindow {
                                     color: filterTab.hovered ? window.theme.hover : "transparent"
                                     Rectangle {
                                         anchors.bottom: parent.bottom
-                                        width: parent.width
-                                        height: 2
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: filterTab.checked ? parent.width : 0
+                                        Behavior on width { enabled: window.motionEnabled; NumberAnimation { duration: 165; easing.type: Easing.OutCubic } }
+                                        radius: 2
+                                        height: 3
                                         color: window.green
-                                        visible: filterTab.checked
                                     }
                                 }
                             }
@@ -741,6 +757,8 @@ ApplicationWindow {
             ColumnLayout {
                 visible: !window.hasMedia && !window.browserVisible
                 objectName: "browserHomeTitle"
+                opacity: visible ? 1 : 0
+                Behavior on opacity { enabled: window.motionEnabled; NumberAnimation { duration: 180 } }
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.max(20, (parent.height - height - browser.height) / 2)
                 width: Math.min(594, parent.width - 40)
@@ -754,7 +772,8 @@ ApplicationWindow {
                 }
                 Label {
                     text: qsTr("Click the service icon below and start searching")
-                    font.pixelSize: 28
+                    font.pixelSize: 26
+                    font.weight: Font.DemiBold
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter

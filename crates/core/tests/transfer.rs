@@ -590,3 +590,44 @@ async fn cancellation_between_chunks_prevents_the_next_request() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn pausing_a_small_response_flushes_buffered_bytes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/media", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(socket.read(&mut request).await.unwrap() > 0);
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc")
+            .await
+            .unwrap();
+        std::future::pending::<()>().await;
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("media.part");
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        download(
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
+            &url,
+            &BTreeMap::new(),
+            &path,
+            &cancel,
+            &Limiter::new(0),
+            Arc::new(move |progress| {
+                if progress.downloaded == 3 {
+                    trigger.cancel();
+                }
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+    server.abort();
+    assert!(result.is_err());
+    assert_eq!(tokio::fs::read(path).await.unwrap(), b"abc");
+}

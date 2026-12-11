@@ -476,3 +476,10 @@ async fn media_client_has_idle_timeout_instead_of_total_deadline() {
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"xxxxxxx");
     server.await.unwrap();
 }
+
+sample!(
+    spotify_public_track,
+    "Spotify",
+    "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+    true
+);

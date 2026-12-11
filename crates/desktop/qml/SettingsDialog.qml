@@ -350,6 +350,12 @@ AppDialog {
 
                         Toggle {
                             Layout.topMargin: 26
+                            text: qsTr("Reduce motion")
+                            settingKey: "reduceMotion"
+                        }
+
+                        Toggle {
+                            Layout.topMargin: 20
                             text: qsTr("Run VideoDock in background when it is closed")
                             settingKey: "systemTrayIconVisible"
                             enabled: (root.app.state.capabilities || {}).tray !== false

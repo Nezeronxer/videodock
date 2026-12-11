@@ -61,7 +61,7 @@ Popup {
                 property: "slideOffset"
                 from: 20
                 to: 0
-                duration: 200
+                duration: root.app.motionEnabled ? 170 : 0
                 easing.type: Easing.OutCubic
             }
             NumberAnimation {
@@ -69,7 +69,7 @@ Popup {
                 property: "opacity"
                 from: 0
                 to: 1
-                duration: 200
+                duration: root.app.motionEnabled ? 170 : 0
                 easing.type: Easing.OutCubic
             }
         }
@@ -81,7 +81,7 @@ Popup {
                 property: "slideOffset"
                 from: 0
                 to: 20
-                duration: 200
+                duration: root.app.motionEnabled ? 170 : 0
                 easing.type: Easing.InCubic
             }
             NumberAnimation {
@@ -89,7 +89,7 @@ Popup {
                 property: "opacity"
                 from: 1
                 to: 0
-                duration: 250
+                duration: root.app.motionEnabled ? 170 : 0
                 easing.type: Easing.InCubic
             }
         }

@@ -12,7 +12,12 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{fs::OpenOptions, io::AsyncWriteExt, sync::Mutex, time::sleep};
+use tokio::{
+    fs::OpenOptions,
+    io::{AsyncWriteExt, BufWriter},
+    sync::Mutex,
+    time::sleep,
+};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -203,6 +208,12 @@ pub async fn download_with_cookies(
     const CHUNK_SIZE: u64 = 1024 * 1024;
     let mut confirmed_total = None;
     let mut body_retries = 0;
+    let mut last = Instant::now() - Duration::from_secs(1);
+    let mut output = None;
+    let mut written_etag = None;
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
     loop {
         ensure!(!cancel.is_cancelled(), "Загрузка приостановлена");
         let mut request_headers = headers.clone();
@@ -325,22 +336,27 @@ pub async fn download_with_cookies(
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse().ok())
         };
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(
-            &metadata_path,
-            serde_json::to_vec(&serde_json::json!({"etag":etag}))?,
-        )
-        .await?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(append)
-            .truncate(!append)
-            .open(path)
+        // A validated sequence of ranges shares one file handle and validator.
+        // Reopen on a full response so stale bytes are always truncated.
+        if written_etag.as_ref() != Some(&etag) {
+            tokio::fs::write(
+                &metadata_path,
+                serde_json::to_vec(&serde_json::json!({"etag":etag}))?,
+            )
             .await?;
-        let mut last = Instant::now() - Duration::from_secs(1);
+            written_etag = Some(etag.clone());
+        }
+        if output.is_none() || !append {
+            let file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(append)
+                .truncate(!append)
+                .open(path)
+                .await?;
+            output = Some(BufWriter::with_capacity(64 * 1024, file));
+        }
+        let file = output.as_mut().context("Файл загрузки не открыт")?;
         let mut interrupted = false;
         loop {
             let chunk = tokio::select! {_=cancel.cancelled()=>{file.flush().await?;anyhow::bail!("Загрузка приостановлена")},
@@ -350,7 +366,10 @@ pub async fn download_with_cookies(
                 response_end.is_none_or(|end| (chunk.len() as u64) <= end.saturating_sub(offset)),
                 "Сервер превысил запрошенный диапазон"
             );
-            limiter.wait(chunk.len() as u64, cancel).await?;
+            if let Err(error) = limiter.wait(chunk.len() as u64, cancel).await {
+                file.flush().await?;
+                return Err(error);
+            }
             file.write_all(&chunk).await?;
             offset += chunk.len() as u64;
             if last.elapsed() >= Duration::from_millis(200) {

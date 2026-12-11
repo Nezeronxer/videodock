@@ -40,6 +40,8 @@ impl Catalog {
                     reqwest::header::ACCEPT,
                     reqwest::header::HeaderValue::from_static("*/*"),
                 )]))
+                .pool_max_idle_per_host(4)
+                .pool_idle_timeout(Duration::from_secs(45))
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(UA)

@@ -99,14 +99,8 @@ Rectangle {
         anchors.fill: parent
         anchors.topMargin: root.app.browserVisible ? 12 : 0
         color: root.app.theme.popup
-        radius: 2
-        layer.enabled: true
-        layer.effect: DropShadow {
-            color: Qt.rgba(0, 0, 0, 0.1)
-            horizontalOffset: 0
-            verticalOffset: 4
-            samples: 33
-        }
+        radius: 16
+        border.color: root.app.theme.border
     }
 
     ColumnLayout {
@@ -278,6 +272,8 @@ Rectangle {
                             required property var modelData
                             Layout.preferredWidth: Math.ceil(80 * serviceGrid.scaleFactor)
                             Layout.preferredHeight: Layout.preferredWidth
+                            scale: down ? 0.96 : hovered ? 1.055 : 1
+                            Behavior on scale { enabled: root.app.motionEnabled; NumberAnimation { duration: 135; easing.type: Easing.OutCubic } }
                             text: modelData.name
                             readonly property string imageSource: root.app.asset((modelData.icon === "tiktok" ? "tik-tok" : modelData.icon) + "-icon.svg", "icons/service-" + modelData.icon + ".svg")
                             contentItem: Item {
@@ -296,7 +292,8 @@ Rectangle {
                             ToolTip.visible: hovered
                             onClicked: root.go(modelData.url)
                             background: Rectangle {
-                                radius: 40
+                                radius: 18
+                                Behavior on color { enabled: root.app.motionEnabled; ColorAnimation { duration: 120 } }
                                 color: serviceItem.down ? root.app.theme.selected : serviceItem.hovered ? root.app.theme.hover : "transparent"
                                 border.width: serviceItem.visualFocus ? 2 : 0
                                 border.color: root.app.green

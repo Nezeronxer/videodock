@@ -454,12 +454,12 @@
     <message>
         <location filename="../Main.qml" line="665"/>
         <source>Find videos to download right in the app</source>
-        <translation>Находите видео для скачивания прямо в приложении</translation>
+        <translation>Поиск видео и музыки</translation>
     </message>
     <message>
         <location filename="../Main.qml" line="672"/>
         <source>Click the service icon below and start searching</source>
-        <translation>Нажмите иконку сервиса ниже и начните поиск</translation>
+        <translation>Выберите сервис для поиска</translation>
     </message>
     <message>
         <location filename="../Main.qml" line="714"/>
@@ -1132,6 +1132,10 @@ Independent implementation.</source>
     </message>
     <message>
         <location filename="../SettingsDialog.qml" line="347"/>
+        <source>Reduce motion</source>
+        <translation>Уменьшить движение</translation>
+    </message>
+    <message>
         <source>Run VideoDock in background when it is closed</source>
         <translation>Продолжать работу VideoDock после закрытия окна</translation>
     </message>

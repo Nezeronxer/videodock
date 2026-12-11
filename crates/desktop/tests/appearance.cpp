@@ -145,11 +145,13 @@ static void click(QQuickWindow *window, QObject *object) {
     const auto point = item->mapToScene(QPointF(item->width()/2, item->height()/2)).toPoint();
     QTest::mouseMove(window, point);
     QTest::qWait(20);
-    check(item->isVisible(), "Click target is hidden");
+    check(item->isVisible(), "Click target is hidden " + item->objectName() + " " + item->metaObject()->className());
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
     QTest::qWait(150);
 }
 static void focusGlobalPaste(QQuickWindow *window) {
+    window->requestActivate();
+    check(QTest::qWaitForWindowActive(window), "Paste needs an active application window");
     auto *target = qobject_cast<QQuickItem *>(named(window, "downloadsList"));
     check(target != nullptr, "Global paste list is not a visual item");
     if (!target->isVisible()) target = qobject_cast<QQuickItem *>(named(window, "pasteButton"));
@@ -287,7 +289,7 @@ int main(int argc, char **argv) {
         }
         check(named(window, "mainToolbar")->property("height").toInt() == 64, "Toolbar must be 64px");
         check(named(window, "mediaListHeader")->property("height").toInt() == 64, "List header must be 64px");
-        check(window->color() == QColor("#292929"), "Default theme must be dark");
+        check(window->color() == QColor("#11171e"), "Default theme must be dark");
         capture("dark-empty");
         auto *homeTitle = qobject_cast<QQuickItem *>(named(window, "browserHomeTitle"));
         auto *homeBrowser = qobject_cast<QQuickItem *>(named(window, "browserPane"));
@@ -1245,7 +1247,7 @@ int main(int argc, char **argv) {
             check(backend->state["settings"].toObject()["theme"] == "light", "Real Engine rejected theme choice");
             backend->stopEngine();
             backend->startEngine(driver, profile.path());
-            check(backend->state["settings"].toObject()["theme"] == "light" && window->color() == QColor("#f6f6f6"), "Theme did not survive actual Engine restart");
+            check(backend->state["settings"].toObject()["theme"] == "light" && window->color() == QColor("#f2f5f8"), "Theme did not survive actual Engine restart");
 
             click(window, named(window, "preferencesButton"));
             settings->setProperty("tab", 2);
@@ -1430,7 +1432,7 @@ int main(int argc, char **argv) {
             backend->stopEngine();
             backend->startEngine(driver, profile.path());
             check(backend->state["jobs"].toArray().first().toObject()["state"] == "complete", "Completed download did not survive restart");
-            check(window->color() == QColor("#292929"), "Dark theme did not survive download/restart");
+            check(window->color() == QColor("#11171e"), "Dark theme did not survive download/restart");
             check(backend->state["settings"].toObject()["speedLimit"].toInt() == 0, "Temporary speed limit did not reset on restart");
             QTest::qWait(200);
             rows.clear();

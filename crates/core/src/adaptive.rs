@@ -62,7 +62,12 @@ async fn bytes_response(
             "Неверный диапазон HLS"
         );
     }
-    let mut data = Vec::new();
+    let expected = response.content_length().unwrap_or_default();
+    ensure!(
+        expected <= limit as u64,
+        "Ответ манифеста/сегмента превышает допустимый размер"
+    );
+    let mut data = Vec::with_capacity(expected.min(64 * 1024) as usize);
     loop {
         let chunk = tokio::select! {_ = cancel.cancelled()=>bail!("Загрузка приостановлена"),chunk=response.chunk()=>chunk.map_err(|_|anyhow::anyhow!("Медиапоток прерван"))?};
         let Some(chunk) = chunk else { break };

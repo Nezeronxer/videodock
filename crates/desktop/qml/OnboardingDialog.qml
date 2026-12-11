@@ -26,7 +26,17 @@ AppDialog {
     footer: null
     closePolicy: Popup.NoAutoClose
     background: Rectangle { color: root.app.theme.canvas }
-    onOpened: step = 0
+    onAboutToShow: step = 0
+    onStepChanged: if (visible && app.motionEnabled) reveal.restart()
+    NumberAnimation {
+        id: reveal
+        target: root.contentItem
+        property: "opacity"
+        from: 0.55
+        to: 1
+        duration: 160
+        easing.type: Easing.OutCubic
+    }
 
     function finish() {
         app.send({ "action": "app", "command": "onboarding_complete" });
@@ -107,7 +117,7 @@ AppDialog {
                         anchors.fill: parent
                         source: root.app.asset("onboarding-step-" + (root.steps[root.step].imageStep || (root.step + 1)) + ".gif", "")
                         visible: source.toString().length > 0
-                        playing: visible && root.visible
+                        playing: visible && root.visible && root.app.motionEnabled
                         fillMode: Image.Stretch
                     }
                 }

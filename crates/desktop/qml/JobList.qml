@@ -47,7 +47,23 @@ Item {
         anchors.fill: parent
         clip: true
         model: root.rows
-        spacing: 0
+        spacing: 4
+        Connections {
+            target: root.app
+            function onActiveTabChanged() {
+                if (root.app.motionEnabled)
+                    reveal.restart();
+            }
+        }
+        NumberAnimation {
+            id: reveal
+            target: list
+            property: "opacity"
+            from: 0.52
+            to: 1
+            duration: 160
+            easing.type: Easing.OutCubic
+        }
         footer: Item { height: 34 }
 
         ScrollBar.vertical: ScrollBar {}
@@ -78,17 +94,18 @@ Item {
             width: Math.min(list.width - 34, 1080)
             anchors.horizontalCenter: parent.horizontalCenter
             height: 64
-            radius: 2
-            topLeftRadius: selected && previousSelected ? 0 : 2
+            radius: 10
+            topLeftRadius: selected && previousSelected ? 0 : 10
             topRightRadius: topLeftRadius
-            bottomLeftRadius: selected && nextSelected ? 0 : 2
+            bottomLeftRadius: selected && nextSelected ? 0 : 10
             bottomRightRadius: bottomLeftRadius
-            color: selected ? root.app.theme.selected : root.app.theme.toolbar
+            color: selected ? root.app.theme.selected : hover.hovered ? root.app.theme.hover : root.app.theme.toolbar
+            Behavior on color { enabled: root.app.motionEnabled; ColorAnimation { duration: 110 } }
 
-            Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: "#f8e6ab"; visible: row.selected || row.current }
-            Rectangle { anchors.right: parent.right; width: row.selected ? 3 : 1; height: parent.height; color: "#f8e6ab"; visible: row.selected || row.current }
-            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: "#f8e6ab"; visible: row.current || (row.selected && !row.previousSelected) }
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#f8e6ab"; visible: row.current || (row.selected && !row.nextSelected) }
+            Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: root.app.theme.accent; visible: row.selected || row.current }
+            Rectangle { anchors.right: parent.right; width: row.selected ? 3 : 1; height: parent.height; color: root.app.theme.accent; visible: row.selected || row.current }
+            Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: root.app.theme.accent; visible: row.current || (row.selected && !row.previousSelected) }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.app.theme.accent; visible: row.current || (row.selected && !row.nextSelected) }
             Rectangle {
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
@@ -96,7 +113,7 @@ Item {
                 anchors.leftMargin: 94
                 anchors.rightMargin: 12
                 height: 1
-                color: row.selected ? "#f8e6ab" : root.app.theme.border
+                color: row.selected ? root.app.theme.accent : root.app.theme.border
                 visible: row.index + 1 < root.rows.length && row.selected === row.nextSelected && (row.selected || (!row.current && !row.nextCurrent))
             }
 
@@ -136,6 +153,7 @@ Item {
                             anchors.fill: parent
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
+                            sourceSize: Qt.size(140, 80)
                             source: {
                                 var image = row.modelData.thumbnail || "";
                                 return image.indexOf("file:") === 0 || image.indexOf("data:") === 0 ? image : "";
@@ -245,6 +263,7 @@ Item {
                 ToolButton {
                     text: qsTr("Show in Folder")
                     // Keep action geometry stable while hover changes, before the next layout polish.
+                    Behavior on opacity { enabled: root.app.motionEnabled; NumberAnimation { duration: 100 } }
                     opacity: !!row.modelData.path && (hover.hovered || row.current) ? 1 : 0
                     enabled: opacity > 0
                     Accessible.ignored: !enabled
@@ -256,6 +275,7 @@ Item {
                 ToolButton {
                     id: moreButton
                     text: qsTr("More actions")
+                    Behavior on opacity { enabled: root.app.motionEnabled; NumberAnimation { duration: 100 } }
                     opacity: hover.hovered || row.current ? 1 : 0
                     enabled: opacity > 0
                     Accessible.ignored: !enabled
