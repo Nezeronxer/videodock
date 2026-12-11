@@ -46,9 +46,9 @@ AppDialog {
     contentItem: Item {
         ColumnLayout {
             anchors.horizontalCenter: parent.horizontalCenter
-            y: Math.max(16, (parent.height - height) / 2 + 40)
+            y: Math.max(16, (parent.height - height) / 2)
             width: Math.min(611, parent.width - 32)
-            spacing: 48
+            spacing: 24
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -80,7 +80,7 @@ AppDialog {
                     x: 16
                     y: 16
                     width: parent.width - 32
-                    height: Math.min(265, Math.max(120, root.height - 310))
+                    height: Math.min(265, Math.max(120, root.height - 350))
                     color: root.app.theme.hover
 
                     Rectangle {

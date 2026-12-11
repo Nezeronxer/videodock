@@ -333,6 +333,7 @@ Item {
 
     Menu {
         id: contextMenu
+        spacing: 0
         objectName: "downloadContextMenu"
 
         palette.window: root.app.theme.popup

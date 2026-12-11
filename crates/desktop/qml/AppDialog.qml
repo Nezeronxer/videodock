@@ -12,12 +12,12 @@ Dialog {
         radius: 10
     }
     enter: Transition {
-        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: dialog.app.motionEnabled ? 125 : 0; easing.type: Easing.OutCubic }
-        NumberAnimation { property: "scale"; from: 0.98; to: 1; duration: dialog.app.motionEnabled ? 125 : 0; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: dialog.app.motionEnabled ? 95 : 0; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "scale"; from: 0.98; to: 1; duration: dialog.app.motionEnabled ? 95 : 0; easing.type: Easing.OutCubic }
     }
     exit: Transition {
-        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: dialog.app.motionEnabled ? 125 : 0; easing.type: Easing.OutCubic }
-        NumberAnimation { property: "scale"; from: 1; to: 0.98; duration: dialog.app.motionEnabled ? 125 : 0; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: dialog.app.motionEnabled ? 95 : 0; easing.type: Easing.OutCubic }
+        NumberAnimation { property: "scale"; from: 1; to: 0.98; duration: dialog.app.motionEnabled ? 95 : 0; easing.type: Easing.OutCubic }
     }
     footer: DialogButtonBox {
         // Dialog connects standard buttons itself; forwarding fires handlers twice.

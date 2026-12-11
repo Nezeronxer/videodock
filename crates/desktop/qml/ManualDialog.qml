@@ -203,7 +203,7 @@ AppDialog {
     header: null
     footer: null
     closePolicy: Popup.CloseOnEscape
-    onOpened: initializeSelection()
+    onAboutToShow: initializeSelection()
     function initializeSelection() {
         preferencesInitialized = manual.state === "ready";
         previewReady = false;
