@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import signal
@@ -19,6 +20,9 @@ import zipfile
 
 PROJECT = Path(__file__).resolve().parents[2]
 TEST = 'updater::macos::tests::native_handoff'
+# Intel runners verify a universal Qt SDK. Allow time for both signatures,
+# the bundle swap and the full GUI startup/rollback window.
+INTEL = platform.machine() == 'x86_64'
 
 
 def run(arguments, **kwargs):
@@ -137,8 +141,8 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
         with log.open('wb') as output:
             run(['cargo', 'test', '-p', 'videodock-core', '--lib', '--locked', TEST,
                  '--', '--ignored', '--exact', '--nocapture'], cwd=PROJECT,
-                env=environment, stdout=output, stderr=subprocess.STDOUT, timeout=240)
-        deadline = time.monotonic() + 150
+                env=environment, stdout=output, stderr=subprocess.STDOUT, timeout=480 if INTEL else 240)
+        deadline = time.monotonic() + (480 if INTEL else 150)
         while time.monotonic() < deadline:
             stages = list(destination.glob('.videodock-update-*'))
             if interrupted:
@@ -187,12 +191,12 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                         '--recover-macos-update', str(stage)])
                     try:
                         try:
-                            result = recovery.wait(timeout=60)
+                            result = recovery.wait(timeout=240 if INTEL else 60)
                         except subprocess.TimeoutExpired:
                             with (report / (destination.name + '-recovery-sample.log')).open('w') as output:
                                 subprocess.run(['/usr/bin/sample', str(recovery.pid), '3'],
                                                stdout=output, stderr=subprocess.STDOUT,
-                                               timeout=20, check=False)
+                                               timeout=90, check=False)
                             result = recovery.wait(timeout=240)
                         assert result == 0, f'Recovery exited with status {result}'
                     finally:
@@ -234,7 +238,7 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                     output.write(f'\nSample of fixture process {pid}\n')
                     output.flush()
                     subprocess.run(['/usr/bin/sample', str(pid), '3'], stdout=output,
-                                   stderr=subprocess.STDOUT, timeout=20, check=False)
+                                   stderr=subprocess.STDOUT, timeout=90, check=False)
             raise AssertionError('Native update handoff did not reach the expected result')
         assert_profile(profile, existing, original)
         run(['/usr/bin/codesign', '--verify', '--deep', '--strict', current],
