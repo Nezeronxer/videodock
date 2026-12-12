@@ -7,7 +7,7 @@ on:
         description: Platform to verify
         type: choice
         default: all
-        options: [all, native, linux, flatpak, flatpak-verify, macos, macos-release, windows, audit, publish]
+        options: [vm-check, all, native, linux, flatpak, flatpak-verify, macos, macos-release, windows, audit, publish]
       release_tag:
         description: Stable release tag (publish only)
         type: string
@@ -39,6 +39,50 @@ env:
   CMAKE_BUILD_PARALLEL_LEVEL: 2
 
 jobs:
+  release-vm:
+    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'vm-check'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, kind: arm64}
+          - {os: macos-15-intel, kind: intel}
+          - {os: windows-2025, kind: windows}
+          - {os: windows-2025, kind: portable}
+          - {os: ubuntu-latest, kind: flatpak}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        run: python scripts/rust/check-release-vm.py ${{ matrix.kind }}
+      - if: runner.os == 'macOS'
+        run: python3 scripts/rust/check-release-vm.py ${{ matrix.kind }}
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak dbus-user-session xvfb xauth xdg-desktop-portal-gtk
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          xvfb-run -a bash -ec 'dbus-update-activation-environment --systemd DISPLAY XAUTHORITY; python3 scripts/rust/check-release-vm.py flatpak'
+  release-arch:
+    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'vm-check'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 18
+    steps:
+      - run: pacman -Syu --noconfirm python git qt6-base qt6-declarative qt6-webengine qt6-5compat qt6-svg ffmpeg xdg-utils xorg-server-xvfb xorg-xauth
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          useradd -m tester
+          runuser -u tester -- xvfb-run -a python3 scripts/rust/check-release-vm.py arch
   flatpak-verify:
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'flatpak-verify' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
