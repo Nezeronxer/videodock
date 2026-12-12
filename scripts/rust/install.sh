@@ -399,7 +399,12 @@ EOF
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$binary" "$app/Contents/MacOS/VideoDock"
     stage_notices "$app/Contents/Resources/licenses"
-    if command -v brew >/dev/null; then
+    if [ -n "${VIDEODOCK_INTEL_MEDIA:-}" ]; then
+        # The pinned media tools resolve their dependencies relative to Contents/MacOS.
+        mkdir -p "$app/Contents/Frameworks"
+        cp "$VIDEODOCK_INTEL_MEDIA/Frameworks/"*.dylib "$app/Contents/Frameworks/"
+        cp -R "$VIDEODOCK_INTEL_MEDIA/Resources/licenses/Homebrew" "$licenses/"
+    elif command -v brew >/dev/null; then
         formulae=""
         for formula in qtbase qtdeclarative qtwebengine qttools qt5compat qtsvg ffmpeg-full; do
             prefix=$(brew --prefix "$formula")

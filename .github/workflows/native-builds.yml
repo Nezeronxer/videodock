@@ -469,12 +469,32 @@ jobs:
       - name: Install build tools
         run: |
           if [[ "$(uname -m)" == x86_64 ]]; then
-            brew install gobject-introspection
-            test -x "$(brew --prefix gobject-introspection)/bin/g-ir-scanner"
+            # Intel Homebrew now builds the Qt/FFmpeg dependency tree from source.
+            python3 -m venv "$RUNNER_TEMP/aqt"
+            "$RUNNER_TEMP/aqt/bin/pip" install aqtinstall==3.3.0 ninja==1.11.1.4
+            "$RUNNER_TEMP/aqt/bin/aqt" install-qt mac desktop 6.8.3 clang_64 -O "$RUNNER_TEMP/Qt" -m qtwebengine qt5compat qtpositioning qtwebchannel qtshadertools qtserialport
+            qt="$RUNNER_TEMP/Qt/6.8.3/macos"
+            test -x "$qt/bin/macdeployqt"
+            echo "$qt/bin" >> "$GITHUB_PATH"
+            echo "$RUNNER_TEMP/aqt/bin" >> "$GITHUB_PATH"
+            echo "CMAKE_PREFIX_PATH=$qt" >> "$GITHUB_ENV"
+            echo "QMAKE=$qt/bin/qmake" >> "$GITHUB_ENV"
+            cd "$RUNNER_TEMP"
+            curl -fL --retry 3 https://github.com/Nezeronxer/videodock/releases/download/v0.2.8/VideoDock-0.2.8-macos-x64.zip -o media.zip
+            echo "de543b2f015b520fdcd32cf214e5be1d7c2ac4d680a43bc78b33cc748c366ead  media.zip" | shasum -a 256 -c -
+            ditto -x -k media.zip media
+            media="$RUNNER_TEMP/media/VideoDock.app/Contents"
+            codesign --verify --deep --strict "$RUNNER_TEMP/media/VideoDock.app"
+            mkdir -p "$RUNNER_TEMP/tools/Contents/MacOS" "$RUNNER_TEMP/tools/Contents/Frameworks"
+            cp "$media/MacOS/ffmpeg" "$media/MacOS/ffprobe" "$RUNNER_TEMP/tools/Contents/MacOS/"
+            cp "$media/Frameworks/"*.dylib "$RUNNER_TEMP/tools/Contents/Frameworks/"
+            echo "$RUNNER_TEMP/tools/Contents/MacOS" >> "$GITHUB_PATH"
+            cd "$GITHUB_WORKSPACE"
+          else
+            brew install qt ffmpeg-full cmake ninja pkgconf
+            echo "$(brew --prefix qt)/bin" >> "$GITHUB_PATH"
+            echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
           fi
-          brew install qt ffmpeg-full cmake ninja pkgconf
-          echo "$(brew --prefix qt)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
           echo "LIBCLANG_PATH=$(xcrun --find clang | sed 's,/bin/clang$,/lib,')" >> "$GITHUB_ENV"
           rustup toolchain install 1.99.1 --profile minimal
           rustup override set 1.99.1
@@ -503,7 +523,15 @@ jobs:
       - run: python3 -m unittest discover -s scripts/rust/tests -p test_install_staging.py -v
       - run: python3 scripts/rust/check-macos-package.py
       - run: python3 crates/desktop/tests/check-manual-checkbox.py
-      - run: sh crates/desktop/tests/check-browser-address-focus.sh
+      - name: Check browser address focus
+        run: |
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            cmake -S crates/desktop/tests -B "$RUNNER_TEMP/focus" -G Ninja
+            cmake --build "$RUNNER_TEMP/focus" --target videodock-address-focus
+            "$RUNNER_TEMP/focus/videodock-address-focus" "$PWD/crates/desktop/qml/BrowserPane.qml"
+          else
+            sh crates/desktop/tests/check-browser-address-focus.sh
+          fi
       - run: cargo test --workspace --locked
       - name: Build native release before importing signing identity
         run: sh scripts/rust/build.sh
@@ -532,6 +560,9 @@ jobs:
         env:
           VIDEODOCK_MAC_APP: ${{ runner.temp }}/VideoDock.app
         run: |
+          if [[ "$(uname -m)" == x86_64 && "$RUNNER_OS" == macOS ]]; then
+            export VIDEODOCK_INTEL_MEDIA="$RUNNER_TEMP/media/VideoDock.app/Contents"
+          fi
           sh scripts/rust/install.sh
           if [[ "$VIDEODOCK_MACOS_RELEASE" == 1 ]]; then
             python3 scripts/rust/package-macos-release.py sign "$VIDEODOCK_MAC_APP"

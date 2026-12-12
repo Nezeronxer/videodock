@@ -17,3 +17,8 @@ if(MSVC)
 else()
     target_compile_options(videodock-browser-proxy PRIVATE -UNDEBUG)
 endif()
+
+if(APPLE)
+    add_executable(videodock-address-focus EXCLUDE_FROM_ALL browser-address-focus.cpp)
+    target_link_libraries(videodock-address-focus PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Test Qt6::Widgets)
+endif()
