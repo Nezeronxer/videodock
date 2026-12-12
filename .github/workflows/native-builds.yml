@@ -475,6 +475,15 @@ jobs:
             "$RUNNER_TEMP/aqt/bin/aqt" install-qt mac desktop 6.8.3 clang_64 -O "$RUNNER_TEMP/Qt" -m qtwebengine qt5compat qtpositioning qtwebchannel qtshadertools qtserialport
             qt="$RUNNER_TEMP/Qt/6.8.3/macos"
             test -x "$qt/bin/macdeployqt"
+            # Ship only the SQLite plugin. The other SDK drivers require external database clients.
+            drivers="$qt/plugins/sqldrivers"
+            test -f "$drivers/libqsqlite.dylib"
+            mkdir "$RUNNER_TEMP/unused-qt-drivers"
+            for driver in "$drivers"/*.dylib; do
+              if [[ "$driver" != "$drivers/libqsqlite.dylib" ]]; then
+                mv "$driver" "$RUNNER_TEMP/unused-qt-drivers/"
+              fi
+            done
             echo "$qt/bin" >> "$GITHUB_PATH"
             echo "$RUNNER_TEMP/aqt/bin" >> "$GITHUB_PATH"
             echo "CMAKE_PREFIX_PATH=$qt" >> "$GITHUB_ENV"

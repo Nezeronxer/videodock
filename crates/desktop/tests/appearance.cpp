@@ -444,7 +444,10 @@ int main(int argc, char **argv) {
         QApplication::clipboard()->setText("private-fixture-marker");
         backend->lastAction = {};
         click(window, named(window, "pasteButton"));
-        check(named(window, "urlDialog")->property("visible").toBool(), "Non-URL clipboard did not open manual link entry");
+        auto *manualLink = named(window, "urlDialog");
+        // Main.qml gives the input focus in onOpened, after the enter transition.
+        check(QTest::qWaitFor([&] { return manualLink->property("opened").toBool(); }, 2000),
+              "Non-URL clipboard did not open manual link entry");
         check(backend->lastAction["action"] != "parse", "Non-URL clipboard was dispatched to the engine");
         check(named(window, "clipboardBuffer")->property("text").toString().isEmpty(), "Hidden clipboard buffer retained private input");
         QTest::keyClick(window, Qt::Key_A);
