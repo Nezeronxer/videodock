@@ -193,6 +193,7 @@ Item {
                         }
                         ToolButton {
                             objectName: "thumbnailAction"
+                            hoverEnabled: true
                             HoverHandler { cursorShape: Qt.PointingHandCursor }
                             anchors.centerIn: parent
                             width: 24

@@ -468,6 +468,10 @@ jobs:
       - run: python3 -m unittest discover -s scripts/rust/tests -p test_macos_release.py -v
       - name: Install build tools
         run: |
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            brew install gobject-introspection
+            test -x "$(brew --prefix gobject-introspection)/bin/g-ir-scanner"
+          fi
           brew install qt ffmpeg-full cmake ninja pkgconf
           echo "$(brew --prefix qt)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"

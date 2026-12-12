@@ -369,7 +369,7 @@ int main(int argc, char **argv) {
         const auto primaryPixel = (introPrimary->mapToScene(QPointF(8, introPrimary->height()/2)) * window->devicePixelRatio()).toPoint();
         check(window->grabWindow().pixelColor(primaryPixel) == paletteColor(window, "highlight"), "Onboarding primary action lost its accent background");
         click(window, named(window, "onboardingSecondary"));
-        check(!intro->property("visible").toBool() && backend->lastAction["command"] == "onboarding_complete", "Skip did not persist completion");
+        check(QTest::qWaitFor([&] { return !intro->property("visible").toBool(); }, 2000) && backend->lastAction["command"] == "onboarding_complete", "Skip did not persist completion");
         invoke(intro, "open");
         click(window, named(window, "onboardingPrimary"));
         check(intro->property("step").toInt() == 1, "Next did not advance onboarding");
@@ -381,7 +381,7 @@ int main(int argc, char **argv) {
             capture("onboarding-step-" + QString::number(step));
             click(window, named(window, "onboardingPrimary"));
         }
-        check(!intro->property("visible").toBool() && backend->lastAction["command"] == "onboarding_complete", "Finish did not persist completion");
+        check(QTest::qWaitFor([&] { return !intro->property("visible").toBool(); }, 2000) && backend->lastAction["command"] == "onboarding_complete", "Finish did not persist completion");
 
         auto *mediaType = named(window, "smartMediaType");
         const bool russian = argc > 3 && QString::fromLocal8Bit(argv[3]) == "ru";
@@ -1447,19 +1447,21 @@ int main(int argc, char **argv) {
             click(window, named(window, "copyLinkAction"));
             check(QApplication::clipboard()->text() == url, "Copy Link did not copy the real source URL");
             evaluate("ui.confirmRemove()");
-            QTest::qWait(100);
             auto *remove = named(window, "removeDialog");
+            waitFor([&] { return remove->property("opened").toBool(); }, "Remove dialog did not open");
             auto *deleteFiles = named(window, "deleteFilesCheckbox");
             check(!deleteFiles->property("checked").toBool(), "Delete files must default to off");
             deleteFiles->setProperty("checked", true);
             auto removeFooter = engine.newQObject(remove).property("footer");
             auto *cancel = removeFooter.property("standardButton").call({int(QDialogButtonBox::Cancel)}).toQObject();
             click(window, cancel);
+            waitFor([&] { return !remove->property("visible").toBool(); }, "Cancel did not close the remove dialog");
             check(QFileInfo::exists(path) && backend->state["jobs"].toArray().size() == 2, "Cancel changed history or deleted the file");
             evaluate("ui.confirmRemove()");
-            QTest::qWait(100);
-            check(!deleteFiles->property("checked").toBool(), "Delete-files checkbox leaked from previous dialog");
+            // The selection may change while the dialog is still animating.
             evaluate("ui.selectedIds = []");
+            waitFor([&] { return remove->property("opened").toBool(); }, "Remove dialog did not reopen");
+            check(!deleteFiles->property("checked").toBool(), "Delete-files checkbox leaked from previous dialog");
             auto *confirm = removeFooter.property("standardButton").call({int(QDialogButtonBox::Ok)}).toQObject();
             auto downloadRows = [&]() {
                 QJsonArray result;

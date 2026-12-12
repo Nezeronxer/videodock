@@ -904,7 +904,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: 440
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onOpened: {
+        onAboutToShow: {
             pendingIds = window.selectedIds.slice();
             deleteFiles.checked = false;
         }
