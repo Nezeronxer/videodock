@@ -16,4 +16,9 @@ bash android/sign.sh "$work/test.apk" "$work/signed.apk"
 adb install --no-incremental -t -r "$work/signed.apk"
 filter=${1:-.*}
 [[ "$filter" =~ ^[a-zA-Z0-9.\*\|]+$ ]]
-adb shell "am instrument -w -r -e filter '$filter' app.videodock.tests/.CatalogTest"
+expected=$(awk -v pattern="^($filter)$" '$1 ~ pattern {n++} END {print n+0}' android/samples.tsv)
+((expected > 0)) || { echo "No matching samples" >&2; exit 2; }
+adb shell "am instrument -w -r -e filter '$filter' app.videodock.tests/.CatalogTest" | tee "$work/results"
+grep -q '^INSTRUMENTATION_CODE: -1' "$work/results"
+awk -v expected="$expected" '/^INSTRUMENTATION_STATUS: sample=/{n++; if ($3 != "PASS") failed++}
+    END {if(n != expected || failed) exit 1}' "$work/results"

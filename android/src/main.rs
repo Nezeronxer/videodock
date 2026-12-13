@@ -18,7 +18,7 @@ async fn run() -> Result<()> {
     io::stdin().read_line(&mut line)?;
     let args: serde_json::Value = serde_json::from_str(&line)?;
     let url = args["url"].as_str().unwrap_or_default();
-    videodock_media::validate_url(url)?;
+    let source = videodock_media::validate_url(url)?;
     let cancel = CancellationToken::new();
     let stop = cancel.clone();
     std::thread::spawn(move || {
@@ -58,21 +58,41 @@ async fn run() -> Result<()> {
         tags: true,
         skip_duplicates: false,
     };
-    let out = pipeline::run(
-        media,
-        catalog.client(),
-        options,
-        "parts".into(),
-        cancel,
-        Arc::new(Limiter::new(0)),
-        Arc::new(|p| {
-            println!(
-                "{}",
-                json!({"phase":p.phase,"bytes":p.downloaded,"percent":p.percent,"speed":p.speed})
-            );
-        }),
-    )
-    .await?;
+    let youtube = videodock_media::youtube::is_youtube_host(source.host_str().unwrap_or_default());
+    let id = media.id.clone();
+    let download = |media, dir: &str| {
+        pipeline::run(
+            media,
+            catalog.client(),
+            options.clone(),
+            dir.into(),
+            cancel.clone(),
+            Arc::new(Limiter::new(0)),
+            Arc::new(|p| {
+                println!(
+                    "{}",
+                    json!({"phase":p.phase,"bytes":p.downloaded,"percent":p.percent,"speed":p.speed})
+                );
+            }),
+        )
+    };
+    let out = match download(media, "parts").await {
+        Err(e)
+            if youtube
+                && !id.is_empty()
+                && !cancel.is_cancelled()
+                && e.is::<videodock_core::transfer::MediaForbidden>() =>
+        {
+            let adapter = videodock_media::youtube::YouTube::new(None).await?;
+            let fresh = tokio::select! {
+                _ = cancel.cancelled() => return Ok(()),
+                value = adapter.alternate_video(&id, url) => value?,
+            };
+            ensure!(fresh.id == id, "YouTube вернул другое видео");
+            download(fresh, "alternate").await?
+        }
+        result => result?,
+    };
     println!(
         "{}",
         json!({"file":out.path,"size":out.size,"duration":out.info["format"]["duration"], "tracks":out.info["streams"].as_array().into_iter().flatten().filter_map(|s|s["codec_type"].as_str()).collect::<Vec<_>>()})

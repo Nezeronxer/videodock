@@ -44,18 +44,19 @@ public class CatalogTest extends Instrumentation {
             pb.environment().put("LD_LIBRARY_PATH", dir);
             pb.environment().put("TMPDIR", work.toString());
             child = pb.start();
+            boolean youtube = row[0].startsWith("YouTube");
             JSONObject spec = new JSONObject()
                                   .put("url", row[2])
                                   .put("selection",
                                       new JSONObject()
                                           .put("media_type", row[1].equals("mp4") ? "video" : "audio")
-                                          .put("quality", 720)
+                                          .put("quality", youtube ? 1080 : 720)
                                           .put("container", row[1]));
             child.getOutputStream().write((spec + "\n").getBytes("UTF-8"));
             child.getOutputStream().flush();
             java.lang.Process proc = child;
             ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
-            timer.schedule(() -> proc.destroyForcibly(), 150, TimeUnit.SECONDS);
+            timer.schedule(() -> proc.destroyForcibly(), youtube ? 420 : 150, TimeUnit.SECONDS);
             try (BufferedReader in = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
                 String line;
                 while ((line = in.readLine()) != null) {
@@ -70,9 +71,11 @@ public class CatalogTest extends Instrumentation {
                         double duration = result.optDouble("duration", 0);
                         String tracks = result.getJSONArray("tracks").toString();
                         boolean ok = size > 0
-                            && new File(result.getString("file")).length() == size&& duration > 0
+                            && new File(result.getString("file")).length() == size && duration > 0
                             && tracks.contains("audio")
                             && (!row[1].equals("mp4") || tracks.contains("video"));
+                        if (row.length > 3)
+                            ok &= Math.abs(duration - Double.parseDouble(row[3])) <= 3;
                         status = (ok ? "PASS " : "PARTIAL ") + size + " " + duration + " " + tracks;
                     }
                 }

@@ -98,6 +98,15 @@ impl YouTube {
         Ok(client)
     }
 
+    #[cfg(target_os = "android")]
+    pub async fn alternate_video(&self, video_id: &str, source: &str) -> Result<Media> {
+        let auth = Auth::default();
+        let client = self.client(&auth).await?;
+        let query = query(&client, &auth, source);
+        let player = query.player_from_client(video_id, ClientType::IosProducer).await.map_err(pipe_error)?;
+        map_player(player, &query)
+    }
+
     pub async fn inspect(&self, value: &str, auth: &Auth) -> Result<Media> {
         let url = checked_video_url(value)?;
         let client = self.client(auth).await?;
@@ -109,6 +118,9 @@ impl YouTube {
             .map_err(pipe_error)?;
         match target {
             UrlTarget::Video { id, .. } => {
+                #[cfg(target_os = "android")]
+                let player = query.player_from_clients(&id, &[ClientType::VisionOs, ClientType::IosProducer, ClientType::Ios]).await.map_err(pipe_error)?;
+                #[cfg(not(target_os = "android"))]
                 let player = query.player(&id).await.map_err(pipe_error)?;
                 map_player(player, &query)
             }
@@ -457,9 +469,15 @@ fn subtitle_url(value: &str) -> Result<String> {
 fn checked_video_url(value: &str) -> Result<url::Url> {
     let mut url = crate::validate_url(value)?;
     ensure!(is_youtube_host(url.host_str().unwrap_or_default()), "Нужна ссылка YouTube");
-    if let Some(path) = url.path().strip_prefix("/shorts/") {
+    let path = url.path();
+    let video = if url.host_str() == Some("youtu.be") {
+        path.strip_prefix('/')
+    } else {
+        ["/shorts/", "/live/", "/embed/", "/v/"].iter().find_map(|prefix| path.strip_prefix(prefix))
+    };
+    if let Some(path) = video {
         let id = path.trim_end_matches('/');
-        ensure!(id.len() == 11 && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'), "Некорректная ссылка YouTube Shorts");
+        ensure!(id.len() == 11 && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'), "Некорректный идентификатор видео YouTube");
         let id = id.to_owned();
         url.set_path("/watch");
         url.set_query(None);
@@ -468,7 +486,7 @@ fn checked_video_url(value: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-fn is_youtube_host(host: &str) -> bool {
+pub fn is_youtube_host(host: &str) -> bool {
     matches!(host, "youtube.com" | "youtu.be" | "youtube-nocookie.com")
         || host.ends_with(".youtube.com")
         || host.ends_with(".youtube-nocookie.com")
@@ -490,6 +508,15 @@ mod input_links {
         assert!(url.query_pairs().any(|(key,value)| key=="v" && value=="4wayF-jA2Os"));
         assert!(checked_video_url("https://youtube.com.example.invalid/shorts/4wayF-jA2Os").is_err());
         assert!(checked_video_url("https://www.youtube.com/shorts/not-an-id").is_err());
+        for link in [
+            "https://youtu.be/4wayF-jA2Os?si=test",
+            "https://m.youtube.com/live/4wayF-jA2Os?t=4",
+            "https://www.youtube-nocookie.com/embed/4wayF-jA2Os",
+        ] {
+            let normalized = checked_video_url(link).unwrap();
+            assert_eq!(normalized.path(), "/watch");
+            assert_eq!(normalized.query(), Some("v=4wayF-jA2Os"));
+        }
         let watch = checked_video_url("https://www.youtube.com/watch?v=w1Pr_lXdW2A&t=12").unwrap();
         assert_eq!(watch.path(), "/watch");
         assert!(watch.query_pairs().any(|(key,value)| key=="t" && value=="12"));

@@ -94,6 +94,10 @@ pub enum ClientType {
     ///
     /// - no obfuscated stream URLs
     Ios,
+    /// Mobile creator player with AVC and AAC renditions.
+    IosProducer,
+    /// visionOS player with adaptive video and audio.
+    VisionOs,
 }
 
 impl ClientType {
@@ -105,7 +109,7 @@ impl ClientType {
     }
 
     fn needs_deobf(self) -> bool {
-        !matches!(self, ClientType::Ios)
+        !matches!(self, ClientType::Ios | ClientType::IosProducer | ClientType::VisionOs)
     }
 
     fn needs_po_token(self) -> bool {
@@ -1706,6 +1710,8 @@ impl RustyPipeQuery {
                 ANDROID_CLIENT_VERSION, ANDROID_VERSION
             )
             .into(),
+            ClientType::IosProducer => "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)".into(),
+            ClientType::VisionOs => "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15".into(),
             ClientType::Ios => format!(
                 "com.google.ios.youtube/{} ({}; U; CPU iOS {} like Mac OS X)",
                 IOS_CLIENT_VERSION, IOS_DEVICE_MODEL, IOS_VERSION
@@ -1888,6 +1894,20 @@ impl RustyPipeQuery {
                     "lockedSafetyMode": false,
                 }),
             }),
+            ClientType::IosProducer | ClientType::VisionOs => {
+                let (name, version, model, os, build) = match ctype {
+                    ClientType::VisionOs => ("VISIONOS", "1.02", "RealityDevice17,1", "visionOS", "26.5.23O471"),
+                    _ => ("IOS_PRODUCER", "0.147.945", "iPhone16,2", "iPhone", "18.3.2.22D82"),
+                };
+                ytbody!({
+                    "client": ytbody!({
+                        "clientName": name, "clientVersion": version, "deviceMake": "Apple",
+                        "deviceModel": model, "osName": os, "osVersion": build,
+                        "visitorData": visitor_data, "hl": hl, "gl": gl,
+                        "timeZone": time_zone, "utcOffsetMinutes": utc_offset_minutes,
+                    }),
+                })
+            }
             ClientType::Ios => ytbody!({
                 "client": ytbody!({
                     "clientName": "IOS",
@@ -1992,14 +2012,18 @@ impl RustyPipeQuery {
                 ))
                 .header("X-YouTube-Client-Name", "3")
                 .header("X-Goog-Api-Format-Version", "2"),
-            ClientType::Ios => self
+            ClientType::Ios | ClientType::IosProducer | ClientType::VisionOs => self
                 .client
                 .inner
                 .http
                 .post(format!(
                     "{YOUTUBEI_V1_GAPIS_URL}{endpoint}?{DISABLE_PRETTY_PRINT_PARAMETER}"
                 ))
-                .header("X-YouTube-Client-Name", "5")
+                .header("X-YouTube-Client-Name", match ctype {
+                    ClientType::VisionOs => "101",
+                    ClientType::IosProducer => "92",
+                    _ => "5",
+                })
                 .header("X-Goog-Api-Format-Version", "2"),
         };
         r = r

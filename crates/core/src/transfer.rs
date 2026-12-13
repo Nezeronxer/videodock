@@ -21,7 +21,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
-pub(crate) struct MediaForbidden;
+pub struct MediaForbidden;
 
 impl std::fmt::Display for MediaForbidden {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

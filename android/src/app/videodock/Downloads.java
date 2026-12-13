@@ -81,20 +81,30 @@ public class Downloads extends Service {
             changed.run();
     }
     static int add(List<String> urls, JSONObject selection, boolean nested) throws JSONException {
-        HashSet<String> pending = new HashSet<>();
+        Map<String, Job> pending = new HashMap<>();
         for (Job j : jobs)
             if (!j.state.equals("done"))
-                pending.add(j.data.getString("url") + j.data.getJSONObject("selection"));
+                pending.put(j.data.getString("url") + j.data.getJSONObject("selection"), j);
         int count = 0;
-        for (String u : urls)
-            if (pending.add(u + selection)) {
-                jobs.add(new Job(new JSONObject()
+        for (String u : urls) {
+            String key = u + selection;
+            Job j = pending.get(key);
+            if (j == null) {
+                j = new Job(new JSONObject()
                         .put("id", UUID.randomUUID().toString())
                         .put("url", u)
                         .put("selection", selection)
-                        .put("nested", nested)));
-                count++;
+                        .put("nested", nested));
+                pending.put(key, j);
+                jobs.add(j);
+            } else if (!nested && "error".equals(j.state)) {
+                j.state = "queue";
+                j.detail = "";
+            } else {
+                continue;
             }
+            count++;
+        }
         return count;
     }
     static void clear(File file) {
