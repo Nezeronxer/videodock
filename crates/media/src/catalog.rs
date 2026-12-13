@@ -34,7 +34,7 @@ impl Catalog {
             .map(str::to_owned);
         let dns = crate::dns::resolver(proxy.is_none())?;
         let builder = || -> Result<reqwest::ClientBuilder> {
-            let mut builder = Client::builder()
+            let mut builder = crate::http_builder()
                 .dns_resolver(dns.clone())
                 .default_headers(reqwest::header::HeaderMap::from_iter([(
                     reqwest::header::ACCEPT,
@@ -275,9 +275,19 @@ impl Catalog {
             if same_origin(&current, origin) && !auth.cookie_header.is_empty() {
                 request = request.header(reqwest::header::COOKIE, &auth.cookie_header);
             }
-            let response = request
-                .send()
-                .await
+            // Retry anonymous Android GETs once on transport errors, never on an HTTP refusal.
+            #[cfg(target_os = "android")]
+            let retry = auth.cookie_header.is_empty().then(|| request.try_clone()).flatten();
+            let response = request.send().await;
+            #[cfg(target_os = "android")]
+            let response = match (response, retry) {
+                (Err(e), Some(next)) if e.is_timeout() || e.is_connect() || e.is_request() => {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    next.send().await
+                }
+                (result, _) => result,
+            };
+            let response = response
                 .map_err(|_| anyhow!("Не удалось открыть страницу: проверьте сеть и прокси"))?;
             if response.status().is_redirection() {
                 let location = response

@@ -1,0 +1,14 @@
+[workspace]
+[package]
+name = "videodock-android"
+version = "0.2.10"
+edition = "2024"
+license = "GPL-3.0"
+[dependencies]
+videodock-core = { path = "../crates/core" }
+videodock-media = { path = "../crates/media" }
+rquickjs-sys = { version = "=0.12.2", features = ["bindgen"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio-util = "0.7"
+anyhow = "1"
+serde_json = "1"

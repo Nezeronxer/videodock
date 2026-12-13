@@ -1,5 +1,7 @@
 # VideoDock
 
+[VideoDock для Android 10+ (ARM64)](https://github.com/Nezeronxer/videodock/releases/tag/android-v0.2.10) · [Сборка и обновления](android/README.md) · [Тесты источников](android/TESTS.md)
+
 Открытый аналог 4K Video Downloader+ на Rust и Qt/QML для Linux, macOS и Windows. Проект в разработке: полное соответствие оригиналу ещё не достигнуто. Состояние и оставшаяся работа - в [TASK.md](TASK.md) и [матрице соответствия](docs/feature-matrix.md).
 
 Пакеты для Windows x64, macOS Intel/Apple Silicon и Linux x86_64 доступны в [последнем опубликованном выпуске](https://github.com/Nezeronxer/videodock/releases/latest). Результаты нативных тестов, проверки готовых файлов и ограничения перечислены в [отчёте всех ОС](docs/cross-platform-audit-2026-11-07.md).

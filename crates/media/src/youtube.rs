@@ -68,7 +68,12 @@ impl YouTube {
             "Недопустимый Cookie-заголовок"
         );
         // shortcut: wreq 0.16 player POSTs reset HTTP/2 streams here; restore HTTP/2 after a verified transport update.
-        let mut http = wreq::Client::builder()
+        let http = wreq::Client::builder();
+        #[cfg(target_os = "android")]
+        let http = http.tls_cert_store(wreq::tls::trust::CertStore::from_pem_certs(
+            crate::android_roots().iter().map(Vec::as_slice),
+        )?);
+        let mut http = http
             .no_proxy()
             .http1_only()
             .dns_resolver(crate::dns::resolver(self.proxy.is_none())?);
@@ -491,6 +496,23 @@ mod input_links {
     }
 }
 
+#[cfg(any(test, target_os = "android"))]
+fn mobile_unavailable(reason: rustypipe::error::UnavailabilityReason) -> &'static str {
+    use rustypipe::error::UnavailabilityReason::*;
+    match reason {
+        IpBan | Captcha => "YouTube требует подтверждения для этого сетевого адреса.",
+        VpnBan => "YouTube отклонил это VPN-подключение.",
+        Geoblocked => "YouTube: видео недоступно в этом регионе.",
+        AgeRestricted => "YouTube: видео с возрастным ограничением.",
+        Private => "YouTube: закрытое видео.",
+        Paid | Premium | MembersOnly => "YouTube: у видео ограниченный доступ.",
+        OfflineLivestream => "YouTube: трансляция сейчас не идёт.",
+        UnsupportedClient => "YouTube не поддерживает эту версию клиента.",
+        TryAgain => "YouTube временно ограничил запросы. Повторите позже.",
+        _ => "YouTube: видео недоступно.",
+    }
+}
+
 fn pipe_error(error: PipeError) -> anyhow::Error {
     let message = match error {
         PipeError::Auth(_) => "YouTube: обновите вход в аккаунт",
@@ -504,6 +526,9 @@ fn pipe_error(error: PipeError) -> anyhow::Error {
         PipeError::Extraction(ExtractionError::Botguard(_)) => {
             "Не удалось пройти проверку YouTube. Повторите загрузку. Если ошибка повторяется, проверьте подключение и обновления VideoDock."
         }
+        #[cfg(target_os = "android")]
+        PipeError::Extraction(ExtractionError::Unavailable { reason, .. }) => mobile_unavailable(reason),
+        #[cfg(not(target_os = "android"))]
         PipeError::Extraction(ExtractionError::Unavailable { .. }) => {
             "YouTube не разрешил воспроизведение. Проверьте видео во встроенном браузере; для закрытого видео войдите в аккаунт YouTube в настройках."
         }
@@ -762,6 +787,9 @@ mod tests {
         assert!(!is_youtube_host("youtube.com.attacker.example"));
         assert!(!is_youtube_host("notyoutube.com"));
         assert!(is_youtube_host("music.youtube.com"));
+        use rustypipe::error::UnavailabilityReason;
+        assert!(mobile_unavailable(UnavailabilityReason::IpBan).contains("сетевого адреса"));
+        assert!(mobile_unavailable(UnavailabilityReason::Private).contains("закрытое"));
         let error = pipe_error(PipeError::Http("secret-cookie-and-signed-url".into())).to_string();
         assert!(!error.contains("secret-cookie"));
     }

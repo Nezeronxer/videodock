@@ -24,7 +24,7 @@ pub(crate) fn resolver(direct: bool) -> anyhow::Result<Arc<Resolver>> {
     // Proxies resolve their targets remotely; never make an out-of-proxy DNS request.
     let doh = if direct {
         Some(
-            reqwest::Client::builder()
+            crate::http_builder()
                 .no_proxy()
                 .http1_only()
                 .https_only(true)

@@ -111,3 +111,26 @@ pub fn validate_url(value: &str) -> anyhow::Result<url::Url> {
     );
     Ok(url)
 }
+
+// Android's standalone download process has no JVM for the platform verifier.
+#[cfg(target_os = "android")]
+fn android_roots() -> &'static [Vec<u8>] {
+    static ROOTS: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        std::fs::read_dir("/apex/com.android.conscrypt/cacerts")
+            .or_else(|_| std::fs::read_dir("/system/etc/security/cacerts"))
+            .into_iter()
+            .flatten()
+            .filter_map(|item| std::fs::read(item.ok()?.path()).ok())
+            .collect()
+    })
+}
+
+fn http_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(
+        android_roots().iter().filter_map(|pem| reqwest::Certificate::from_pem(pem).ok()),
+    );
+    builder
+}

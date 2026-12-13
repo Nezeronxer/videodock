@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.videodock.tests">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
+    <application android:label="VideoDock tests" android:testOnly="true"/>
+    <instrumentation android:name=".CatalogTest" android:targetPackage="app.videodock"/>
+</manifest>
