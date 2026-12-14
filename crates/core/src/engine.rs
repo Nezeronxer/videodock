@@ -150,9 +150,12 @@ impl Engine {
         }
         let lease = lock_profile(&directory)?;
         let store = Store::open(&directory.join("state.sqlite"))?;
-        let secrets = secrets::load(&directory)?;
+        let mut secrets = secrets::load(&directory)?;
         let mut state = store.read()?.unwrap_or_else(initial_state);
         ensure!(state.is_object(), "Повреждено состояние приложения");
+        if state["restore_youtube_login"] == true {
+            secrets.restore_youtube(&directory);
+        }
         let retired_media_tools = retire_media_tools(&mut state);
         let mut settings = defaults();
         if let Some(saved) = state["settings"].as_object() {

@@ -23,6 +23,40 @@ struct Cookie {
     expires: Option<u64>,
 }
 
+impl Secrets {
+    // Qt may only signal changes after startup. Read this app's own profile before Qt opens it.
+    pub(super) fn restore_youtube(&mut self, directory: &Path) {
+        use rusqlite::{Connection, OpenFlags};
+        let profile = directory.join("browser");
+        if profile.is_symlink() {
+            return;
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let Ok(db) = Connection::open_with_flags(profile.join("Cookies"), flags) else { return };
+        // Chromium stores expiration in microseconds since 1601. Ignore partitioned,
+        // encrypted and session-only rows. Live Qt events remain authoritative.
+        let Ok(mut query) = db.prepare(
+            "SELECT name, value, host_key, expires_utc / 1000000 - 11644473600
+             FROM cookies WHERE host_key IN ('.youtube.com', 'www.youtube.com')
+             AND path = '/' AND is_secure = 1 AND is_persistent = 1
+             AND top_frame_site_key = '' AND length(encrypted_value) = 0
+             AND length(value) BETWEEN 1 AND 4096 AND length(name) BETWEEN 1 AND 256
+             AND expires_utc / 1000000 - 11644473600 > ?1 LIMIT 128"
+        ) else { return };
+        let Ok(rows) = query.query_map([now() as i64], |row| Ok(Cookie {
+            name: row.get(0)?, value: row.get(1)?, domain: row.get(2)?,
+            path: "/".into(), secure: true, expires: Some(row.get::<_, i64>(3)? as u64),
+        })) else { return };
+        let cookies: Vec<_> = rows.flatten().filter(|c| {
+            c.name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                && c.value.bytes().all(|b| b.is_ascii_graphic() && b != b';')
+        }).collect();
+        if cookies.iter().any(|c| c.name == "SAPISID") {
+            self.cookies = cookies;
+        }
+    }
+}
+
 pub(super) fn load(directory: &Path) -> Result<Secrets> {
     let path = directory.join("secrets.json");
     if !path.exists() {
@@ -517,6 +551,38 @@ mod tests {
         let reopened = Engine::new(data.path().to_owned()).unwrap();
         assert_ne!(reopened.snapshot()["restore_youtube_login"], true);
         assert_eq!(reopened.snapshot()["account"]["logged_in"], false);
+    }
+
+    #[test]
+    fn restore_uses_only_current_first_party_youtube_profile_and_respects_logout() {
+        let data = tempfile::tempdir().unwrap();
+        let profile = data.path().join("browser");
+        std::fs::create_dir(&profile).unwrap();
+        let db = rusqlite::Connection::open(profile.join("Cookies")).unwrap();
+        db.execute_batch("CREATE TABLE cookies(name, value, host_key, expires_utc, path, is_secure, is_persistent, top_frame_site_key, encrypted_value);
+            INSERT INTO cookies VALUES
+            ('SAPISID','fixture','.youtube.com',15000000000000000,'/',1,1,'',X''),
+            ('expired','fixture','.youtube.com',1000000,'/',1,1,'',X''),
+            ('other','fixture','.example.org',15000000000000000,'/',1,1,'',X''),
+            ('bad','a;b','.youtube.com',15000000000000000,'/',1,1,'',X''),
+            ('partition','fixture','.youtube.com',15000000000000000,'/',1,1,'site',X'');").unwrap();
+        drop(db);
+        let engine = Engine::new(data.path().to_owned()).unwrap();
+        assert!(context(&engine.inner, "https://www.youtube.com/").is_empty());
+        change(&engine.inner, |state| {
+            state["restore_youtube_login"] = json!(true);
+            Ok(())
+        }).unwrap();
+        drop(engine);
+        let engine = Engine::new(data.path().to_owned()).unwrap();
+        let cookies = context(&engine.inner, "https://www.youtube.com/");
+        assert_eq!(cookies.len(), 1);
+        assert_eq!(cookies[0].name, "SAPISID");
+        assert_ne!(engine.snapshot()["account"]["logged_in"], true);
+        engine.dispatch(json!({"action":"account","command":"logout"})).unwrap();
+        drop(engine);
+        let engine = Engine::new(data.path().to_owned()).unwrap();
+        assert!(context(&engine.inner, "https://www.youtube.com/").is_empty());
     }
 
     #[test]
