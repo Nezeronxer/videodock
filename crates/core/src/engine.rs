@@ -154,7 +154,7 @@ impl Engine {
         let mut state = store.read()?.unwrap_or_else(initial_state);
         ensure!(state.is_object(), "Повреждено состояние приложения");
         if state["restore_youtube_login"] == true {
-            secrets.restore_youtube(&directory);
+            secrets.restore_youtube(&canonical);
         }
         let retired_media_tools = retire_media_tools(&mut state);
         let mut settings = defaults();

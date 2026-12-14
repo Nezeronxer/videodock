@@ -556,8 +556,16 @@ mod tests {
     #[test]
     fn restore_uses_only_current_first_party_youtube_profile_and_respects_logout() {
         let data = tempfile::tempdir().unwrap();
-        let profile = data.path().join("browser");
-        std::fs::create_dir(&profile).unwrap();
+        #[cfg(unix)]
+        let directory = {
+            let alias = data.path().join("alias");
+            std::os::unix::fs::symlink(data.path(), &alias).unwrap();
+            alias.join("app")
+        };
+        #[cfg(not(unix))]
+        let directory = data.path().join("app");
+        let profile = directory.join("browser");
+        std::fs::create_dir_all(&profile).unwrap();
         let db = rusqlite::Connection::open(profile.join("Cookies")).unwrap();
         db.execute_batch("CREATE TABLE cookies(name, value, host_key, expires_utc, path, is_secure, is_persistent, top_frame_site_key, encrypted_value);
             INSERT INTO cookies VALUES
@@ -567,21 +575,21 @@ mod tests {
             ('bad','a;b','.youtube.com',15000000000000000,'/',1,1,'',X''),
             ('partition','fixture','.youtube.com',15000000000000000,'/',1,1,'site',X'');").unwrap();
         drop(db);
-        let engine = Engine::new(data.path().to_owned()).unwrap();
+        let engine = Engine::new(directory.clone()).unwrap();
         assert!(context(&engine.inner, "https://www.youtube.com/").is_empty());
         change(&engine.inner, |state| {
             state["restore_youtube_login"] = json!(true);
             Ok(())
         }).unwrap();
         drop(engine);
-        let engine = Engine::new(data.path().to_owned()).unwrap();
+        let engine = Engine::new(directory.clone()).unwrap();
         let cookies = context(&engine.inner, "https://www.youtube.com/");
         assert_eq!(cookies.len(), 1);
         assert_eq!(cookies[0].name, "SAPISID");
         assert_ne!(engine.snapshot()["account"]["logged_in"], true);
         engine.dispatch(json!({"action":"account","command":"logout"})).unwrap();
         drop(engine);
-        let engine = Engine::new(data.path().to_owned()).unwrap();
+        let engine = Engine::new(directory.clone()).unwrap();
         assert!(context(&engine.inner, "https://www.youtube.com/").is_empty());
     }
 
