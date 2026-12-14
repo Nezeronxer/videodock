@@ -136,8 +136,9 @@ impl RustyPipeQuery {
             let res = query.player_from_client(video_id, *client).await;
             match res {
                 Ok(res) => return Ok(res),
-                // A player denial requires a user action, even when more clients are configured.
-                Err(e @ Error::Extraction(ExtractionError::Unavailable { .. })) => return Err(e),
+                // Only retry client incompatibility or missing stream URLs, never access denials.
+                Err(Error::Extraction(e @ ExtractionError::Unavailable { .. }))
+                    if !e.switch_client() => return Err(Error::Extraction(e)),
                 Err(Error::Extraction(e)) => {
                     if e.use_login() && query.opts.auth.is_none() {
                         clients_iter = clients.iter().peekable();

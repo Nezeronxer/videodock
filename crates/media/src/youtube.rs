@@ -362,7 +362,7 @@ fn map_player(player: VideoPlayer, query: &RustyPipeQuery) -> Result<Media> {
     }
     ensure!(
         !formats.is_empty(),
-        "YouTube не вернул медиаформаты: требуется обновить подписи/PO token или войти в аккаунт"
+        "YouTube не вернул доступных форматов. Проверьте обновления VideoDock."
     );
     let subtitles = player
         .subtitles
@@ -479,8 +479,7 @@ fn checked_video_url(value: &str) -> Result<url::Url> {
         let id = path.trim_end_matches('/');
         ensure!(id.len() == 11 && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'), "Некорректный идентификатор видео YouTube");
         let id = id.to_owned();
-        url.set_path("/watch");
-        url.set_query(None);
+        url = url::Url::parse("https://www.youtube.com/watch")?;
         url.query_pairs_mut().append_pair("v", &id);
     }
     Ok(url)
@@ -509,11 +508,12 @@ mod input_links {
         assert!(checked_video_url("https://youtube.com.example.invalid/shorts/4wayF-jA2Os").is_err());
         assert!(checked_video_url("https://www.youtube.com/shorts/not-an-id").is_err());
         for link in [
-            "https://youtu.be/4wayF-jA2Os?si=test",
+            "https://youtu.be/4wayF-jA2Os?list=RD4wayF-jA2Os",
             "https://m.youtube.com/live/4wayF-jA2Os?t=4",
             "https://www.youtube-nocookie.com/embed/4wayF-jA2Os",
         ] {
             let normalized = checked_video_url(link).unwrap();
+            assert_eq!(normalized.host_str(), Some("www.youtube.com"));
             assert_eq!(normalized.path(), "/watch");
             assert_eq!(normalized.query(), Some("v=4wayF-jA2Os"));
         }

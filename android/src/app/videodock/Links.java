@@ -105,5 +105,9 @@ public final class Links {
             .equals(java.util.Arrays.asList("http://example.org/path", "https://example.net/a(b)"));
         assert parse("http://user:secret@example.com/ https://bad..host/ https://example.com/%GG").isEmpty();
         assert parse("ftp://example.com http://example.com:70000/").isEmpty();
+        assert parse("https://www.youtube.com/watch?v=f4_EZQyDTCY&list=RDf4_EZQyDTCY")
+            .equals(java.util.Collections.singletonList("https://www.youtube.com/watch?v=f4_EZQyDTCY&list=RDf4_EZQyDTCY"));
+        assert parse("https://youtu.be/f4_EZQyDTCY?list=RDf4_EZQyDTCY")
+            .equals(java.util.Collections.singletonList("https://youtu.be/f4_EZQyDTCY?list=RDf4_EZQyDTCY"));
     }
 }
