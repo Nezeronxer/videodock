@@ -152,7 +152,9 @@ async fn live_youtube_complete_playlist() {
         .unwrap();
     assert_eq!(media.kind, MediaKind::Playlist);
     assert_eq!(media.title, "Homelab");
-    assert_eq!(media.entries.len(), 104);
+    // The public playlist grows. Require a full first page and distinct entries beyond it.
+    let ids: std::collections::HashSet<_> = media.entries.iter().map(|entry| &entry.id).collect();
+    assert!(ids.len() > 100 && ids.len() == media.entries.len());
     assert!(media.continuation.is_none());
     assert!(media.entries.iter().all(|entry| entry.duration.is_some()));
     println!("playlist complete={}", media.entries.len());
