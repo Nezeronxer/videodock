@@ -104,7 +104,13 @@ impl YouTube {
             .map_err(pipe_error)?;
         match target {
             UrlTarget::Video { id, .. } => {
-                let player = query.player(&id).await.map_err(pipe_error)?;
+                let player = match query.player(&id).await {
+                    // Some web responses contain metadata but no downloadable stream URLs.
+                    Err(error) if has_account_cookie(auth) && retry_public_player(&error) => {
+                        query.clone().unauthenticated().player(&id).await
+                    }
+                    result => result,
+                }.map_err(pipe_error)?;
                 map_player(player, &query)
             }
             UrlTarget::Playlist { id } => {
@@ -220,7 +226,7 @@ impl YouTube {
     }
 }
 
-fn has_account_cookie(auth: &Auth) -> bool {
+pub fn has_account_cookie(auth: &Auth) -> bool {
     auth.cookie_header.split(';').any(|cookie| {
         cookie.trim().strip_prefix("SAPISID=").is_some_and(|value| !value.trim().is_empty())
     })
@@ -232,7 +238,7 @@ fn query(client: &RustyPipe, auth: &Auth, source: &str) -> RustyPipeQuery {
     if !has_account_cookie(auth) {
         query.unauthenticated()
     } else {
-        query
+        query.authenticated()
     }
 }
 
@@ -345,7 +351,7 @@ fn map_player(player: VideoPlayer, query: &RustyPipeQuery) -> Result<Media> {
     }
     ensure!(
         !formats.is_empty(),
-        "YouTube не вернул медиаформаты: требуется обновить подписи/PO token или войти в аккаунт"
+        "YouTube не вернул доступных форматов. Проверьте обновления VideoDock."
     );
     let subtitles = player
         .subtitles
@@ -452,12 +458,17 @@ fn subtitle_url(value: &str) -> Result<String> {
 fn checked_video_url(value: &str) -> Result<url::Url> {
     let mut url = crate::validate_url(value)?;
     ensure!(is_youtube_host(url.host_str().unwrap_or_default()), "Нужна ссылка YouTube");
-    if let Some(path) = url.path().strip_prefix("/shorts/") {
+    let path = url.path();
+    let video = if url.host_str() == Some("youtu.be") {
+        path.strip_prefix('/')
+    } else {
+        ["/shorts/", "/live/", "/embed/", "/v/"].iter().find_map(|prefix| path.strip_prefix(prefix))
+    };
+    if let Some(path) = video {
         let id = path.trim_end_matches('/');
-        ensure!(id.len() == 11 && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'), "Некорректная ссылка YouTube Shorts");
+        ensure!(id.len() == 11 && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'), "Некорректный идентификатор видео YouTube");
         let id = id.to_owned();
-        url.set_path("/watch");
-        url.set_query(None);
+        url = url::Url::parse("https://www.youtube.com/watch")?;
         url.query_pairs_mut().append_pair("v", &id);
     }
     Ok(url)
@@ -478,6 +489,37 @@ mod input_links {
         assert!(!has_account_cookie(&Auth {cookie_header:"XSAPISID=fixture; SAPISID= ".into()}));
         assert!(has_account_cookie(&Auth {cookie_header:"YSC=fixture; SAPISID=fixture".into()}));
     }
+    #[tokio::test]
+    async fn radio_links_keep_video_id_and_browser_sessions_use_web_players() {
+        let pipe = YouTube::new(None).await.unwrap().client(&Auth::default()).await.unwrap();
+        let auth = Auth { cookie_header: "SAPISID=fixture".into() };
+        for link in [
+            "https://www.youtube.com/watch?v=f4_EZQyDTCY&list=RDf4_EZQyDTCY",
+            "https://youtu.be/f4_EZQyDTCY?list=RDf4_EZQyDTCY",
+        ] {
+            let q = query(&pipe, &auth, link);
+            assert_eq!(q.player_client_order(), &[ClientType::Desktop]);
+            let target = q.resolve_url(checked_video_url(link).unwrap().as_str(), false).await.unwrap();
+            assert!(matches!(target, UrlTarget::Video { id, .. } if id == "f4_EZQyDTCY"));
+        }
+        assert_eq!(query(&pipe, &Auth::default(), "").player_client_order()[0], ClientType::VisionOs);
+    }
+
+    #[test]
+    fn playback_denial_does_not_request_login_or_echo_server_data() {
+        use rustypipe::error::UnavailabilityReason::*;
+        for reason in [IpBan, Captcha, Private, AgeRestricted, TryAgain, Geoblocked, Unplayable] {
+            let failure = PipeError::Extraction(ExtractionError::Unavailable {
+                reason, msg: "private-fixture".into(),
+            });
+            assert_eq!(retry_public_player(&failure), reason == TryAgain);
+            let error = pipe_error(failure).to_string();
+            assert!(!error.contains("войдите") && !error.contains("private-fixture"));
+        }
+        assert!(unavailable_message(IpBan).contains("сетевого адреса"));
+        assert!(unavailable_message(Private).contains("закрытое"));
+    }
+
     #[test]
     fn shorts_link_resolves_directly_to_its_video_without_navigation_api() {
         let url = checked_video_url("https://www.youtube.com/shorts/4wayF-jA2Os?feature=share").unwrap();
@@ -485,15 +527,49 @@ mod input_links {
         assert!(url.query_pairs().any(|(key,value)| key=="v" && value=="4wayF-jA2Os"));
         assert!(checked_video_url("https://youtube.com.example.invalid/shorts/4wayF-jA2Os").is_err());
         assert!(checked_video_url("https://www.youtube.com/shorts/not-an-id").is_err());
+        for link in [
+            "https://youtu.be/4wayF-jA2Os?si=test",
+            "https://m.youtube.com/live/4wayF-jA2Os?t=4",
+            "https://www.youtube-nocookie.com/embed/4wayF-jA2Os",
+        ] {
+            let normalized = checked_video_url(link).unwrap();
+            assert_eq!(normalized.path(), "/watch");
+            assert_eq!(normalized.query(), Some("v=4wayF-jA2Os"));
+        }
         let watch = checked_video_url("https://www.youtube.com/watch?v=w1Pr_lXdW2A&t=12").unwrap();
         assert_eq!(watch.path(), "/watch");
         assert!(watch.query_pairs().any(|(key,value)| key=="t" && value=="12"));
     }
 }
 
+fn retry_public_player(error: &PipeError) -> bool {
+    use rustypipe::error::UnavailabilityReason::{TryAgain, UnsupportedClient};
+    matches!(error, PipeError::Extraction(
+        ExtractionError::Deobfuscation(_) | ExtractionError::Unavailable {
+            reason: TryAgain | UnsupportedClient, ..
+        }
+    ))
+}
+
+fn unavailable_message(reason: rustypipe::error::UnavailabilityReason) -> &'static str {
+    use rustypipe::error::UnavailabilityReason::*;
+    match reason {
+        IpBan | Captcha => "YouTube требует подтверждения для этого сетевого адреса.",
+        VpnBan => "YouTube отклонил это VPN-подключение.",
+        Geoblocked => "YouTube: видео недоступно в этом регионе.",
+        AgeRestricted => "YouTube: видео с возрастным ограничением.",
+        Private => "YouTube: закрытое видео.",
+        Paid | Premium | MembersOnly => "YouTube: у видео ограниченный доступ.",
+        OfflineLivestream => "YouTube: трансляция сейчас не идёт.",
+        UnsupportedClient => "YouTube не поддерживает эту версию клиента.",
+        TryAgain => "YouTube временно ограничил запросы. Повторите позже.",
+        _ => "YouTube: видео недоступно.",
+    }
+}
+
 fn pipe_error(error: PipeError) -> anyhow::Error {
     let message = match error {
-        PipeError::Auth(_) => "YouTube: обновите вход в аккаунт",
+        PipeError::Auth(_) => "YouTube не подтвердил сессию встроенного браузера.",
         PipeError::HttpStatus(403, _) => {
             "YouTube отклонил запрос. Повторите загрузку. Если видео открывается только через VPN или прокси, выберите это подключение в настройках VideoDock."
         }
@@ -504,9 +580,7 @@ fn pipe_error(error: PipeError) -> anyhow::Error {
         PipeError::Extraction(ExtractionError::Botguard(_)) => {
             "Не удалось пройти проверку YouTube. Повторите загрузку. Если ошибка повторяется, проверьте подключение и обновления VideoDock."
         }
-        PipeError::Extraction(ExtractionError::Unavailable { .. }) => {
-            "YouTube не разрешил воспроизведение. Проверьте видео во встроенном браузере; для закрытого видео войдите в аккаунт YouTube в настройках."
-        }
+        PipeError::Extraction(ExtractionError::Unavailable { reason, .. }) => unavailable_message(reason),
         PipeError::Extraction(ExtractionError::NotFound { .. }) => "YouTube: контент не найден",
         PipeError::Extraction(_) => {
             "YouTube изменил ответ; список или форматы не удалось получить полностью"

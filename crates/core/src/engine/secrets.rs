@@ -364,7 +364,7 @@ pub(super) fn verify_debounced(inner: &Arc<Inner>) {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let Some(inner)=weak.upgrade()else{return};if inner.shutdown.is_cancelled()||inner.auth_generation.load(Ordering::SeqCst)!=generation{return}
         let auth=auth(&inner,"https://www.youtube.com/");
-        if auth.cookie_header.is_empty(){let _=change(&inner,|state|{state["account"]=json!({"logged_in":false,"user_name":"","avatar_url":""});Ok(())});return}
+        if !videodock_media::youtube::has_account_cookie(&auth){let _=change(&inner,|state|{state["account"]=json!({"logged_in":false,"user_name":"","avatar_url":""});Ok(())});return}
         let _=change(&inner,|state|{state["account"]["checking"]=json!(true);Ok(())});
         let result=async{
             let proxy=proxy(&inner)?;
@@ -373,7 +373,7 @@ pub(super) fn verify_debounced(inner: &Arc<Inner>) {
         }.await;
         if inner.auth_generation.load(Ordering::SeqCst)!=generation||inner.shutdown.is_cancelled(){return}
         let _ = change(&inner, |state| {
-            const AUTH_NOTICE: &str = "Не удалось подтвердить авторизацию YouTube. Повторите вход в браузере.";
+            const AUTH_NOTICE: &str = "Не удалось проверить сессию YouTube. Проверьте подключение и откройте YouTube во встроенном браузере.";
             match &result {
                 Ok(account) => {
                     state["account"] = json!({

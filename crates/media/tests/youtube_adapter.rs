@@ -124,6 +124,21 @@ async fn live_youtube_video_media_captions_channel_and_search() {
 }
 
 #[tokio::test]
+#[ignore = "public YouTube network and media requests"]
+async fn live_youtube_watch_and_short_links_with_radio_list() {
+    let adapter = YouTube::new(None).await.unwrap();
+    let auth = Auth::default();
+    for url in [
+        "https://www.youtube.com/watch?v=f4_EZQyDTCY&list=RDf4_EZQyDTCY",
+        "https://youtu.be/f4_EZQyDTCY?list=RDf4_EZQyDTCY",
+    ] {
+        let media = adapter.inspect(url, &auth).await.unwrap();
+        assert_eq!(media.id, "f4_EZQyDTCY", "URL: {url}");
+        assert_eq!(media.kind, MediaKind::Video, "URL: {url}");
+    }
+}
+
+#[tokio::test]
 #[ignore = "public YouTube playlist continuation requests"]
 async fn live_youtube_complete_playlist() {
     let media = YouTube::new(None)

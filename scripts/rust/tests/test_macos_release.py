@@ -30,6 +30,7 @@ class MacReleaseTests(unittest.TestCase):
         publisher.require_macos_release_steps(jobs, '0.2.5')
         publisher.require_macos_release_steps(jobs, '0.2.8')
         publisher.require_macos_release_steps(jobs, '0.2.9')
+        publisher.require_macos_release_steps(jobs, '0.2.12')
         with self.assertRaises(RuntimeError):
             publisher.require_macos_release_steps(jobs, '0.2.6')
         jobs[1]['steps'][-2]['conclusion'] = 'failure'

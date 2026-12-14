@@ -136,8 +136,9 @@ impl RustyPipeQuery {
             let res = query.player_from_client(video_id, *client).await;
             match res {
                 Ok(res) => return Ok(res),
-                // A player denial requires a user action, even when more clients are configured.
-                Err(e @ Error::Extraction(ExtractionError::Unavailable { .. })) => return Err(e),
+                // Only retry client incompatibility or missing stream URLs, never access denials.
+                Err(Error::Extraction(e @ ExtractionError::Unavailable { .. }))
+                    if !e.switch_client() => return Err(Error::Extraction(e)),
                 Err(Error::Extraction(e)) => {
                     if e.use_login() && query.opts.auth.is_none() {
                         clients_iter = clients.iter().peekable();
@@ -264,10 +265,12 @@ impl RustyPipeQuery {
     /// The order may change in the future in case YouTube applies changes to their
     /// platform that disable a client or make it less reliable.
     pub fn player_client_order(&self) -> &'static [ClientType] {
-        if self.client.inner.botguard.is_some() {
+        if self.opts.auth == Some(true) {
+            &[ClientType::Desktop]
+        } else if self.client.inner.botguard.is_some() {
             &[ClientType::Desktop, ClientType::Ios, ClientType::Tv]
         } else {
-            &[ClientType::Ios, ClientType::Tv]
+            &[ClientType::VisionOs, ClientType::IosProducer, ClientType::Ios, ClientType::Tv]
         }
     }
 
