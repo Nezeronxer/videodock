@@ -63,12 +63,12 @@ def succeeded(job, names):
 def require_macos_release_steps(jobs, version=None):
     steps = MACOS_RELEASE_STEPS
     label = 'notarized'
-    if version in ('0.2.5', '0.2.8', '0.2.9', '0.2.12', '0.2.14'):
+    if version in ('0.2.5', '0.2.8', '0.2.9', '0.2.12', '0.2.14', '0.2.15'):
         steps = ['Verify native macOS interface and real Engine in English and Russian',
                  'Import VideoDock signing identity', 'Build and verify application bundle',
                  'Verify project-signed macOS release ZIP', 'Verify native macOS automatic update and rollback',
                  'Upload verified macOS release ZIP']
-        if version == '0.2.14':
+        if version in ('0.2.14', '0.2.15'):
             steps = [step.replace('release ZIP', 'release DMG') for step in steps]
         label = 'project-signed'
     for arch in ('x64', 'arm64'):

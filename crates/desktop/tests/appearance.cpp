@@ -1285,6 +1285,7 @@ int main(int argc, char **argv) {
             check(backend->state["settings"].toObject()["proxyType"] == "HTTP", "Selected proxy protocol was not saved");
             check(QTest::qWaitFor([&] { return !settings->property("visible").toBool(); }, 2000),
                   "Successful proxy save left preferences open");
+            check(evaluate("ui.localNotice").toString() == QCoreApplication::translate("SettingsDialog", "Proxy settings saved."), "Missing confirmation after saving proxy settings");
             check(named(window, "proxyPassword")->property("text").toString().isEmpty(), "Saved proxy password remains in the editor");
             backend->stopEngine();
             backend->startEngine(driver, profile.path());

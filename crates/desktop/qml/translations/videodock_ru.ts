@@ -1101,6 +1101,10 @@ Independent implementation.</source>
 <context>
     <name>SettingsDialog</name>
     <message>
+        <source>Proxy settings saved.</source>
+        <translation>Настройки прокси сохранены.</translation>
+    </message>
+    <message>
         <location filename="../SettingsDialog.qml" line="48"/>
         <source>Save To</source>
         <translation>Сохранить в</translation>

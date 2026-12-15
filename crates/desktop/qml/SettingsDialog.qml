@@ -797,6 +797,8 @@ AppDialog {
                                                 });
                                                 root.proxyError = result.error || "";
                                                 if (!result.error) {
+                                                    if (!result.browserProxyRestartRequired)
+                                                        root.app.localNotice = qsTr("Proxy settings saved.");
                                                     proxyPassword.clear();
                                                     root.proxyEditing = false;
                                                     root.proxyEnableRequested = false;

@@ -36,6 +36,7 @@ class MacReleaseTests(unittest.TestCase):
         dmg_jobs = [{'name': job['name'], 'steps': [dict(step, name=step['name'].replace('ZIP', 'DMG'))
                      for step in job['steps']]} for job in jobs]
         publisher.require_macos_release_steps(dmg_jobs, '0.2.14')
+        publisher.require_macos_release_steps(dmg_jobs, '0.2.15')
         with self.assertRaises(RuntimeError):
             publisher.require_macos_release_steps(jobs, '0.2.6')
         jobs[1]['steps'][-2]['conclusion'] = 'failure'
