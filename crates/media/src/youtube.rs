@@ -527,11 +527,12 @@ mod input_links {
 fn mobile_unavailable(reason: rustypipe::error::UnavailabilityReason) -> &'static str {
     use rustypipe::error::UnavailabilityReason::*;
     match reason {
-        IpBan | Captcha => "YouTube требует подтверждения для этого сетевого адреса.",
+        IpBan | LoginRequired => "YouTube требует входа в аккаунт для скачивания этого видео. В VideoDock для Android вход пока недоступен.",
+        Captcha => "YouTube просит подтвердить, что вы не робот. Может потребоваться вход в аккаунт. В VideoDock для Android вход пока недоступен.",
         VpnBan => "YouTube отклонил это VPN-подключение.",
         Geoblocked => "YouTube: видео недоступно в этом регионе.",
-        AgeRestricted => "YouTube: видео с возрастным ограничением.",
-        Private => "YouTube: закрытое видео.",
+        AgeRestricted => "YouTube требует подтверждения возраста. В VideoDock для Android вход пока недоступен.",
+        Private => "YouTube: закрытое видео. Нужен аккаунт с доступом к нему. В VideoDock для Android вход пока недоступен.",
         Paid | Premium | MembersOnly => "YouTube: у видео ограниченный доступ.",
         OfflineLivestream => "YouTube: трансляция сейчас не идёт.",
         UnsupportedClient => "YouTube не поддерживает эту версию клиента.",
@@ -542,6 +543,9 @@ fn mobile_unavailable(reason: rustypipe::error::UnavailabilityReason) -> &'stati
 
 fn pipe_error(error: PipeError) -> anyhow::Error {
     let message = match error {
+        #[cfg(target_os = "android")]
+        PipeError::Auth(_) => mobile_unavailable(rustypipe::error::UnavailabilityReason::LoginRequired),
+        #[cfg(not(target_os = "android"))]
         PipeError::Auth(_) => "YouTube: обновите вход в аккаунт",
         #[cfg(target_os = "android")]
         PipeError::HttpStatus(403, _) => "YouTube отклонил запрос (HTTP 403). Повторите позже.",
@@ -818,7 +822,11 @@ mod tests {
         assert!(!is_youtube_host("notyoutube.com"));
         assert!(is_youtube_host("music.youtube.com"));
         use rustypipe::error::UnavailabilityReason;
-        assert!(mobile_unavailable(UnavailabilityReason::IpBan).contains("сетевого адреса"));
+        for reason in [UnavailabilityReason::IpBan, UnavailabilityReason::LoginRequired, UnavailabilityReason::Captcha] {
+            let message = mobile_unavailable(reason);
+            assert!(message.contains("аккаунт") && message.ends_with("В VideoDock для Android вход пока недоступен."));
+        }
+        assert!(!mobile_unavailable(UnavailabilityReason::Geoblocked).contains("аккаунт"));
         assert!(mobile_unavailable(UnavailabilityReason::Private).contains("закрытое"));
         let error = pipe_error(PipeError::Http("secret-cookie-and-signed-url".into())).to_string();
         assert!(!error.contains("secret-cookie"));

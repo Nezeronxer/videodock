@@ -84,6 +84,8 @@ pub enum ExtractionError {
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UnavailabilityReason {
+    /// YouTube explicitly asked for sign-in without specifying another reason.
+    LoginRequired,
     /// Video/Channel is age restricted.
     AgeRestricted,
     /// Video was deleted or censored
@@ -122,6 +124,7 @@ pub enum UnavailabilityReason {
 impl Display for UnavailabilityReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            UnavailabilityReason::LoginRequired => f.write_str("login required"),
             UnavailabilityReason::AgeRestricted => f.write_str("age-restricted"),
             UnavailabilityReason::Deleted => f.write_str("deleted"),
             UnavailabilityReason::Geoblocked => f.write_str("geoblocked"),

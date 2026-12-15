@@ -324,6 +324,8 @@ public class Downloads extends Service {
             j.detail = error.startsWith("FFmpeg") ? "Не удалось обработать файл. Выберите другой формат."
                 : error.contains("прокси")        ? "Сервис не ответил. Проверьте подключение."
                 : error.matches("(?is).*(браузер|аккаунт|авторизац|вход в).*")
+                  && !(error.startsWith("YouTube")
+                       && error.endsWith("В VideoDock для Android вход пока недоступен."))
                 ? "Материал недоступен без входа."
                 : error;
         } else

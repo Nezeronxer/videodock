@@ -415,7 +415,7 @@ fn map_player_fields(
                     "bot" => Some(UnavailabilityReason::IpBan),
                     _ => None,
                 })
-                .unwrap_or_default();
+                .unwrap_or(UnavailabilityReason::LoginRequired);
             return Err(ExtractionError::Unavailable { reason, msg });
         }
         response::player::PlayabilityStatus::LiveStreamOffline { reason } => {
