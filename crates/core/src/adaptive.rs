@@ -324,6 +324,7 @@ pub async fn download_hls(
     let mut previous_range_end = 0;
     let started = Instant::now();
     let mut downloaded = 0u64;
+    let mut received = 0u64;
     loop {
         let (data, final_url) = bytes_response(
             client,
@@ -488,7 +489,8 @@ pub async fn download_hls(
                 });
             }
             // Paths are recorded in playlist order, regardless of completion order.
-            if pending.is_empty() && !playlist.end_list {
+            let completed = batch * width + segments.len();
+            if pending.is_empty() && (!playlist.end_list || completed < total_segments) {
                 continue;
             }
             let mut pending = pending.into_iter();
@@ -498,7 +500,7 @@ pub async fn download_hls(
                 segment_size(pending.next())
             )?;
             downloaded += a + b + c;
-            let completed = batch * width + segments.len();
+            received += a + b + c;
             on_progress(Progress {
                 downloaded,
                 total: if playlist.end_list {
@@ -506,7 +508,7 @@ pub async fn download_hls(
                 } else {
                     None
                 },
-                speed: downloaded as f64 / started.elapsed().as_secs_f64().max(0.001),
+                speed: received as f64 / started.elapsed().as_secs_f64().max(0.001),
             });
         }
         if playlist.end_list {

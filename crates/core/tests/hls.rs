@@ -36,13 +36,21 @@ async fn run(listener: &TcpListener, dir: &std::path::Path) -> anyhow::Result<Ve
         url: format!("http://{}/list.m3u8", listener.local_addr()?),
         ..Default::default()
     };
+    let cached = dir.join("segment-0.bin").is_file();
     let path = download_hls(
         &reqwest::Client::builder().no_proxy().build()?,
         &format,
         dir,
         &CancellationToken::new(),
         &Limiter::new(0),
-        Arc::new(|_| {}),
+        Arc::new(move |progress| {
+            if cached {
+                assert_eq!(
+                    progress.speed, 0.0,
+                    "cached bytes inflated the network speed"
+                );
+            }
+        }),
     )
     .await?;
     Ok(tokio::fs::read(path).await?)

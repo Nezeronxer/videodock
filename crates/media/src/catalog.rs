@@ -4164,6 +4164,29 @@ fn parse_html(origin: &Url, html: &str) -> Result<Media> {
             }
         }
     }
+    if let Some(id) = tumblr_post_id(origin)
+        && (media.title.starts_with('@') || media.title.starts_with("Post by @"))
+    {
+        let title = Selector::parse("title").unwrap();
+        let caption = document
+            .select(&title)
+            .next()
+            .map(|e| e.text().collect::<String>())
+            .unwrap_or_default();
+        let first = caption
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .split(" – @")
+            .next()
+            .unwrap_or_default()
+            .trim();
+        media.title = if first.is_empty() || first.starts_with('@') {
+            format!("Tumblr {id}")
+        } else {
+            first.to_owned()
+        };
+    }
     let mut seen = HashSet::new();
     media
         .formats
@@ -5112,6 +5135,18 @@ mod tests {
         assert_eq!(tumblr_player(&data, "234").unwrap().1, "other");
         assert!(tumblr_player(&data, "456").is_none());
         assert!(tumblr_player(&data, "999").is_none());
+    }
+    #[test]
+    fn tumblr_post_uses_caption_instead_of_the_same_author_for_every_file() {
+        let url = Url::parse("https://www.tumblr.com/staff/123/demo").unwrap();
+        let page = r#"<meta property="og:title" content="@staff"><title>A clip – @staff on Tumblr</title>"#;
+        assert_eq!(parse_html(&url, page).unwrap().title, "A clip");
+        assert_eq!(
+            parse_html(&url, r#"<meta property="og:title" content="@staff">"#)
+                .unwrap()
+                .title,
+            "Tumblr 123"
+        );
     }
     #[test]
     fn tumblr_post_excludes_other_posts_from_jsonld_and_npf() {

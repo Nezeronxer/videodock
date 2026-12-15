@@ -506,7 +506,12 @@ public class Main extends Activity {
             progress.setProgress(j.percent);
             add(center, progress, 5);
         }
-        Button more = tool("⋮", "Действия • " + j.title, v -> actions(j, v));
+        Button more = j.state.equals("active") && !j.saving
+            ? tool("Ⅱ", "Пауза • " + j.title, v -> {
+                  if (j.state.equals("active") && !j.saving)
+                      j.pause();
+              })
+            : tool("⋮", "Действия • " + j.title, v -> actions(j, v));
         more.setTextColor(muted);
         more.setFocusable(false);
         row.addView(more, px(48), px(50));
