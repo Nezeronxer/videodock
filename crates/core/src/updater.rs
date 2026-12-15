@@ -40,8 +40,8 @@ impl Target {
     fn asset(self, version: &str) -> String {
         let suffix = match self {
             Self::Windows => "windows-x64-Setup.exe",
-            Self::MacosX64 => "macos-x64.zip",
-            Self::MacosArm64 => "macos-arm64.zip",
+            Self::MacosX64 => "macos-x64.dmg",
+            Self::MacosArm64 => "macos-arm64.dmg",
             Self::LinuxX64 => "linux-arch-x86_64.tar.gz",
         };
         format!("VideoDock-{version}-{suffix}")
@@ -589,8 +589,8 @@ mod tests {
         let directory = Path::new("profile");
         for (target, name) in [
             (Target::Windows, "VideoDock-0.3.0-Setup.exe"),
-            (Target::MacosX64, "VideoDock-0.3.0-macos-x64.zip"),
-            (Target::MacosArm64, "VideoDock-0.3.0-macos-arm64.zip"),
+            (Target::MacosX64, "VideoDock-0.3.0-macos-x64.dmg"),
+            (Target::MacosArm64, "VideoDock-0.3.0-macos-arm64.dmg"),
         ] {
             assert_eq!(
                 target.cache_path(directory, "0.3.0").unwrap(),

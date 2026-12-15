@@ -32,6 +32,11 @@ class MacReleaseTests(unittest.TestCase):
         publisher.require_macos_release_steps(jobs, '0.2.9')
         publisher.require_macos_release_steps(jobs, '0.2.12')
         with self.assertRaises(RuntimeError):
+            publisher.require_macos_release_steps(jobs, '0.2.14')
+        dmg_jobs = [{'name': job['name'], 'steps': [dict(step, name=step['name'].replace('ZIP', 'DMG'))
+                     for step in job['steps']]} for job in jobs]
+        publisher.require_macos_release_steps(dmg_jobs, '0.2.14')
+        with self.assertRaises(RuntimeError):
             publisher.require_macos_release_steps(jobs, '0.2.6')
         jobs[1]['steps'][-2]['conclusion'] = 'failure'
         with self.assertRaises(RuntimeError):
@@ -61,7 +66,7 @@ class MacReleaseTests(unittest.TestCase):
     def test_failed_gatekeeper_does_not_leave_an_uploadable_package(self):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory) / 'VideoDock.app'
-            output = Path(directory) / 'public/VideoDock-macos-arm64.zip'
+            output = Path(directory) / 'public/VideoDock-macos-arm64.dmg'
             with (patch.object(packager, 'run') as run,
                   patch.object(packager, 'notarize'),
                   patch.object(packager, 'zip_app', side_effect=lambda _, zip_path: zip_path.write_bytes(b'zip')),
@@ -70,7 +75,7 @@ class MacReleaseTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     packager.package(app, output, 'A1B2C3D4E5')
             self.assertFalse(output.parent.exists())
-            self.assertEqual(gate.call_args.args[0].parent.name, 'extracted')
+            self.assertEqual(gate.call_args.args[0], app)
             self.assertEqual(gate.call_args.args[0].name, 'VideoDock.app')
             self.assertTrue(any(call.args[1:3] == ('stapler', 'staple') for call in run.call_args_list))
 
@@ -87,10 +92,10 @@ class MacReleaseTests(unittest.TestCase):
                     packager.notarize(root / 'submission.zip', root)
             self.assertFalse((root / 'notary.p8').exists())
 
-    def test_publisher_requires_the_verified_zip(self):
+    def test_publisher_requires_the_verified_dmg(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            name = 'VideoDock-macos-arm64.zip'
+            name = 'VideoDock-macos-arm64.dmg'
             archive = root / name
             archive.write_bytes(b'verified zip')
             with self.assertRaisesRegex(RuntimeError, 'Missing macOS verification checksum'):
@@ -110,7 +115,7 @@ class MacReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'arm64 notarized release gates'):
             publisher.require_macos_release_steps(jobs[:1])
         for job in jobs:
-            notarization = next(step for step in job['steps'] if step['name'] == 'Notarize and verify macOS release ZIP')
+            notarization = next(step for step in job['steps'] if step['name'] == 'Notarize and verify macOS release DMG')
             for status in ('skipped', 'failure'):
                 notarization['conclusion'] = status
                 with self.assertRaisesRegex(RuntimeError, 'notarized release gates'):

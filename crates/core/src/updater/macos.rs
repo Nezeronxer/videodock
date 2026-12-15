@@ -139,12 +139,14 @@ fn verify_executable_architecture(executable: &Path, cpu_type: u32) -> Result<()
 fn valid_member(member: &str) -> bool {
     let path = Path::new(member);
     let mut components = path.components();
-    matches!(components.next(), Some(Component::Normal(root)) if root == "VideoDock.app" || root == "__MACOSX")
+    matches!(components.next(), Some(Component::Normal(root)) if root == "VideoDock.app")
         && components.all(|part| matches!(part, Component::Normal(_)))
         && !member.contains(['\\', '\r', '\n'])
         && !member.split('/').any(|part| part == ".." || part == ".")
 }
 fn validate_tree(path: &Path, root: &Path, count: &mut usize, bytes: &mut u64) -> Result<()> {
+    let relative = path.strip_prefix(root.parent().context("Нет каталога обновления")?)?;
+    ensure!(relative.to_str().is_some_and(valid_member), "Недопустимый путь в приложении");
     *count += 1;
     ensure!(*count <= 100_000, "Слишком много файлов в обновлении");
     let info = fs::symlink_metadata(path)?;
@@ -225,45 +227,32 @@ fn stage_and_handoff(
         .prefix(STAGE_PREFIX)
         .tempdir_in(current.parent().context("Нет папки установки")?)?;
     fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700))?;
-    // Preflight expanded size before extraction; libarchive also refuses traversal via links.
-    let listing = output(Command::new("/usr/bin/zipinfo").arg("-l").arg(archive))?;
-    let summary = listing.lines().last().context("Пустой ZIP")?;
-    let fields: Vec<_> = summary.split_whitespace().collect();
-    ensure!(
-        fields.len() >= 4
-            && fields[1].starts_with("file")
-            && fields[3] == "bytes"
-            && fields[0].parse::<usize>()? <= 100_000
-            && fields[2].parse::<u64>()? <= 3 * 1024 * 1024 * 1024,
-        "Недопустимый размер ZIP"
-    );
-    let names = output(Command::new("/usr/bin/tar").arg("-tf").arg(archive))?;
-    ensure!(
-        !names.is_empty() && names.lines().all(valid_member),
-        "Недопустимый путь в ZIP"
-    );
+    let mountpoint = stage.path().join("image");
+    fs::create_dir(&mountpoint)?;
     output(
-        Command::new("/usr/bin/tar")
-            .args(["-xf"])
-            .arg(archive)
-            .arg("-C")
-            .arg(stage.path())
-            .arg("--no-same-owner"),
-    )?;
+        Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-readonly", "-nobrowse", "-mountpoint"])
+            .arg(&mountpoint)
+            .arg(archive),
+    ).context("Не удалось подключить образ обновления DMG")?;
+    let copy = (|| -> Result<()> {
+        let source = mountpoint.join("VideoDock.app");
+        ensure!(fs::symlink_metadata(&source)?.is_dir(), "Нет VideoDock.app в образе");
+        validate_tree(&source, &source, &mut 0, &mut 0)?;
+        verify_bundle(&source, &update.version)?;
+        output(Command::new("/usr/bin/ditto").arg(&source).arg(stage.path().join("VideoDock.app")))?;
+        Ok(())
+    })();
+    output(Command::new("/usr/bin/hdiutil").arg("detach").arg(&mountpoint))
+        .context("Не удалось отключить образ обновления")?;
+    fs::remove_dir(&mountpoint)?;
+    copy?;
     let candidate = stage.path().join("VideoDock.app");
     ensure!(
         fs::symlink_metadata(&candidate)?.is_dir(),
         "Пакет приложения отсутствует"
     );
     validate_tree(&candidate, &candidate, &mut 0, &mut 0)?;
-    if stage.path().join("__MACOSX").exists() {
-        validate_tree(
-            &stage.path().join("__MACOSX"),
-            &stage.path().join("__MACOSX"),
-            &mut 0,
-            &mut 0,
-        )?;
-    }
     verify_bundle(&candidate, &update.version)?;
     let handoff = Handoff {
         current: current.clone(),
@@ -1165,7 +1154,6 @@ mod tests {
     fn archive_paths_are_confined() {
         for good in [
             "VideoDock.app/Contents/Info.plist",
-            "__MACOSX/._VideoDock.app",
             "VideoDock.app/",
         ] {
             assert!(valid_member(good));

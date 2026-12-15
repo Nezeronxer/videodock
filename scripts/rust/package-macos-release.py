@@ -1,4 +1,4 @@
-"""Developer ID signing and Gatekeeper verification for public macOS ZIPs."""
+"""Build verified macOS disk images from signed application bundles."""
 import base64
 import binascii
 import hashlib
@@ -102,37 +102,70 @@ def verify_distribution(app, team):
     run('/usr/sbin/spctl', '--assess', '--type', 'execute', '--verbose=2', app)
 
 
+def disk_image(app, image, team):
+    with tempfile.TemporaryDirectory(prefix='videodock-image-') as work:
+        root = Path(work)
+        stage = root / 'source'
+        stage.mkdir()
+        run('/usr/bin/ditto', app, stage / 'VideoDock.app')
+        (stage / 'Applications').symlink_to('/Applications')
+        run('/usr/bin/hdiutil', 'create', '-quiet', '-format', 'UDZO', '-fs', 'HFS+',
+            '-volname', 'VideoDock', '-srcfolder', stage, image)
+        run('/usr/bin/hdiutil', 'verify', image)
+        mount = root / 'mount'
+        mount.mkdir()
+        run('/usr/bin/hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, image)
+        installed = root / 'installed' / 'VideoDock.app'
+        try:
+            if (mount / 'Applications').readlink() != Path('/Applications'):
+                raise ValueError('Missing Applications shortcut')
+            installed.parent.mkdir()
+            run('/usr/bin/ditto', mount / 'VideoDock.app', installed)
+        finally:
+            run('/usr/bin/hdiutil', 'detach', mount)
+        if team:
+            verify_distribution(installed, team)
+        else:
+            run(CODESIGN, '--verify', '--deep', '--strict', '-R',
+                '=identifier "com.nezeronxer.videodock" and certificate leaf = H"3ffd8c9fcb44cd392aa2e22f98db38e1b4256a3c"', installed)
+        run('/usr/bin/cmp', app / 'Contents/MacOS/VideoDock', installed / 'Contents/MacOS/VideoDock')
+
+
 def package(app, output, team):
-    verify_signature(app, team)
-    with tempfile.TemporaryDirectory(prefix='videodock-notary-') as temporary:
+    if output.suffix != '.dmg' or output.exists():
+        raise ValueError('Expected a new DMG destination')
+    with tempfile.TemporaryDirectory(prefix='videodock-release-') as temporary:
         directory = Path(temporary)
-        submission = directory / 'submission.zip'
-        zip_app(app, submission)
-        notarize(submission, directory)
-        run(XCRUN, 'stapler', 'staple', app)
-        release_zip = directory / output.name
-        zip_app(app, release_zip)
-        extracted = directory / 'extracted'
-        run('/usr/bin/ditto', '-x', '-k', release_zip, extracted)
-        verify_distribution(extracted / app.name, team)
-        with release_zip.open('rb') as file:
+        if team:
+            verify_signature(app, team)
+            # Apple's app submission is transient and never distributed.
+            submission = directory / 'submission.zip'
+            zip_app(app, submission)
+            notarize(submission, directory)
+            run(XCRUN, 'stapler', 'staple', app)
+            verify_distribution(app, team)
+        image = directory / output.name
+        disk_image(app, image, team)
+        with image.open('rb') as file:
             digest = hashlib.file_digest(file, 'sha256').hexdigest()
         output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(release_zip, output)
+        shutil.move(image, output)
         (output.parent / 'SHA256SUMS').write_text(f'{digest}  {output.name}\n')
 
 
 def main():
     args = sys.argv[1:]
     if (sys.platform != 'darwin' or not args
-            or len(args) != {'sign': 2, 'package': 3}.get(args[0])):
-        raise SystemExit('Usage on macOS: package-macos-release.py sign APP | package APP ZIP')
+            or len(args) != {'sign': 2, 'package': 3, 'project-dmg': 3}.get(args[0])):
+        raise SystemExit('Usage on macOS: package-macos-release.py sign APP | package APP DMG | project-dmg APP DMG')
     app = Path(args[1]).resolve(strict=True)
     team = os.environ.get('VIDEODOCK_MACOS_TEAM_ID', '')
     if args[0] == 'sign':
         sign(app, team, os.environ.get('VIDEODOCK_MACOS_DEVELOPER_IDENTITY', ''))
     else:
-        package(app, Path(args[2]).resolve(), team)
+        if args[0] == 'package' and not team:
+            raise ValueError('Developer ID release requires an Apple team')
+        package(app, Path(args[2]).resolve(), team if args[0] == 'package' else '')
 
 
 if __name__ == '__main__':

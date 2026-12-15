@@ -16,7 +16,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 
 PROJECT = Path(__file__).resolve().parents[2]
 TEST = 'updater::macos::tests::native_handoff'
@@ -93,14 +92,15 @@ def assert_profile(profile, existing, original):
 
 
 def archive(app, path):
-    run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', app, path],
+    run(['/usr/bin/hdiutil', 'create', '-quiet', '-format', 'UDRO', '-fs', 'HFS+',
+         '-volname', 'VideoDock', '-srcfolder', app.parent, path],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
 def update_for(path):
     with path.open('rb') as source:
         digest = hashlib.file_digest(source, 'sha256').hexdigest()
-    return {'version': '999.0.0', 'url': 'https://example.invalid/fixture.zip',
+    return {'version': '999.0.0', 'url': 'https://example.invalid/fixture.dmg',
             'sha256': digest, 'bytes': path.stat().st_size}
 
 
@@ -166,7 +166,7 @@ def fixture(package, archive_path, destination, report, *, rollback=False, rejec
                 assert hashlib.sha256((profile / 'state.sqlite').read_bytes()).hexdigest() == before
                 break
             if reject:
-                assert not stages, 'Rejected ZIP left a live handoff'
+                assert not stages, 'Rejected DMG left a live handoff'
                 assert version(current) == old_version
                 assert hashlib.sha256((profile / 'state.sqlite').read_bytes()).hexdigest() == before
                 break
@@ -278,10 +278,10 @@ def main():
         signing = ['--timestamp', '--options', 'runtime'] if identity else []
         run(['/usr/bin/codesign', '--force', '--sign', identity or 'VideoDock Self-Signed', *signing, new],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        good_zip = root / 'signed-update.zip'
-        archive(new, good_zip)
-        fixture(package, good_zip, root / 'successful-replacement', report)
-        fixture(package, good_zip, root / 'startup-rollback', report, rollback=True)
+        good_dmg = root / 'signed-update.dmg'
+        archive(new, good_dmg)
+        fixture(package, good_dmg, root / 'successful-replacement', report)
+        fixture(package, good_dmg, root / 'startup-rollback', report, rollback=True)
         migrated = root / 'migration-candidate/VideoDock.app'
         migrated.parent.mkdir()
         run(['/usr/bin/ditto', new, migrated], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -290,19 +290,21 @@ def main():
              '-o', migrated / 'Contents/MacOS/VideoDock'], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         run(['/usr/bin/codesign', '--force', '--sign', identity or 'VideoDock Self-Signed', *signing, migrated],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        migration_zip = root / 'migration-update.zip'
-        archive(migrated, migration_zip)
-        fixture(package, migration_zip, root / 'changed-profile-refusal', report, migrated=True)
-        fixture(package, migration_zip, root / 'interrupted-launch-agent', report, interrupted=True)
+        migration_dmg = root / 'migration-update.dmg'
+        archive(migrated, migration_dmg)
+        fixture(package, migration_dmg, root / 'changed-profile-refusal', report, migrated=True)
+        fixture(package, migration_dmg, root / 'interrupted-launch-agent', report, interrupted=True)
         run(['/usr/bin/codesign', '--force', '--sign', '-', new],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        wrong_zip = root / 'wrong-signature.zip'
-        archive(new, wrong_zip)
-        fixture(package, wrong_zip, root / 'signature-rejection', report, reject=True)
-        traversal_zip = root / 'traversal.zip'
-        with zipfile.ZipFile(traversal_zip, 'w') as zipped:
-            zipped.writestr('VideoDock.app/../../outside-fixture', b'escape')
-        fixture(package, traversal_zip, root / 'traversal-rejection', report, reject=True)
+        wrong_dmg = root / 'wrong-signature.dmg'
+        archive(new, wrong_dmg)
+        fixture(package, wrong_dmg, root / 'signature-rejection', report, reject=True)
+        traversal_dmg = root / 'traversal.dmg'
+        unsafe = root / 'escaping-link/VideoDock.app'
+        unsafe.mkdir(parents=True)
+        (unsafe / 'escape').symlink_to('../../outside-fixture')
+        archive(unsafe, traversal_dmg)
+        fixture(package, traversal_dmg, root / 'traversal-rejection', report, reject=True)
         assert not (root / 'outside-fixture').exists(), 'Traversal escaped staging'
     (report / 'result.json').write_text(json.dumps({'success': True, 'checks': [
         'signed replacement', 'real GUI startup acknowledgment', 'profile and history',

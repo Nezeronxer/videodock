@@ -11,3 +11,5 @@ Verified: source build, live current player signature/nsig extraction+execution,
 Research evidence and reproducible source patch: /tmp/videodock-rust-youtube-probe/repair/ .
 
 Android 0.2.11 adds VISIONOS and IOS_PRODUCER player profiles to the existing Rust client. The public client metadata was checked against the [yt-dlp player profile table](https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/youtube/_base.py). Desktop 0.2.12 also uses these for public videos. Authenticated queries select web players. Only retryable player errors permit switching clients. No Python runtime or account credentials are used. Both use the existing RustyPipe response parser and video ID validation.
+
+VideoDock 0.2.14 distinguishes an explicit LOGIN_REQUIRED response from other unspecified playback failures. Private and age-restricted videos retain their more specific reasons.

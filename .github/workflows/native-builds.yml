@@ -579,7 +579,7 @@ jobs:
           "$VIDEODOCK_MAC_APP/Contents/MacOS/ffmpeg" -version
           "$VIDEODOCK_MAC_APP/Contents/MacOS/ffprobe" -version
           PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 crates/desktop/tests/check-client-launch.py "$VIDEODOCK_MAC_APP/Contents/MacOS/VideoDock"
-      - name: Notarize and verify macOS release ZIP
+      - name: Notarize and verify macOS release DMG
         if: inputs.platform == 'macos-release'
         timeout-minutes: 35
         env:
@@ -588,7 +588,7 @@ jobs:
           VIDEODOCK_NOTARY_ISSUER: ${{ secrets.VIDEODOCK_NOTARY_ISSUER }}
         run: |
           python3 scripts/rust/package-macos-release.py package "$RUNNER_TEMP/VideoDock.app" \
-            "$RUNNER_TEMP/macos-release/VideoDock-macos-${{ matrix.arch }}.zip"
+            "$RUNNER_TEMP/macos-release/VideoDock-macos-${{ matrix.arch }}.dmg"
       - name: Verify native macOS automatic update and rollback
         if: always() && steps.macos-package.outcome == 'success'
         timeout-minutes: 75
@@ -614,20 +614,13 @@ jobs:
           name: macos-crash-diagnostics-${{ matrix.arch }}
           path: ${{ runner.temp }}/macos-diagnostics
           if-no-files-found: warn
-      - name: Verify project-signed macOS release ZIP
+      - name: Verify project-signed macOS release DMG
         id: project-signature
         if: always() && inputs.platform != 'macos-release' && steps.macos-package.outcome == 'success'
         run: |
-          mkdir -p "$RUNNER_TEMP/macos-release" "$RUNNER_TEMP/macos-extracted"
-          cd "$RUNNER_TEMP/macos-release"
-          zip="VideoDock-macos-${{ matrix.arch }}.zip"
-          ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/VideoDock.app" "$zip"
-          ditto -x -k "$zip" "$RUNNER_TEMP/macos-extracted"
-          app="$RUNNER_TEMP/macos-extracted/VideoDock.app"
-          codesign --verify --deep --strict -R '=identifier "com.nezeronxer.videodock" and certificate leaf = H"3ffd8c9fcb44cd392aa2e22f98db38e1b4256a3c"' "$app"
-          PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/python3 "$GITHUB_WORKSPACE/crates/desktop/tests/check-client-launch.py" "$app/Contents/MacOS/VideoDock"
-          shasum -a 256 "$zip" > SHA256SUMS
-      - name: Upload verified macOS release ZIP
+          python3 scripts/rust/package-macos-release.py project-dmg "$RUNNER_TEMP/VideoDock.app" \
+            "$RUNNER_TEMP/macos-release/VideoDock-macos-${{ matrix.arch }}.dmg"
+      - name: Upload verified macOS release DMG
         if: (success() && inputs.platform == 'macos-release') || (!cancelled() && steps.project-signature.outcome == 'success')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -762,13 +755,13 @@ jobs:
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           & $python crates/desktop/tests/check-client-launch.py "$env:CARGO_TARGET_DIR/package/VideoDock/VideoDock.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Installed client launch check failed' }
-          Compress-Archive -Path "$env:CARGO_TARGET_DIR/package/VideoDock/*" -DestinationPath "$env:RUNNER_TEMP/VideoDock-windows-x64.zip"
       - name: Diagnose Windows DNS test in isolation
         if: failure()
         shell: pwsh
         run: |
           $test = Get-ChildItem "$env:CARGO_TARGET_DIR/debug/deps/videodock_media-*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if ($test) { & $test.FullName dns::tests::anonymous_worker_bootstrap_is_pinned_and_never_bypasses_a_proxy --exact --nocapture }
+      - run: python scripts/rust/tests/test_windows_setup.py
       - name: Build Windows installer
         id: windows-installer
         if: always() && steps.windows-worker.outcome == 'success'
@@ -857,7 +850,6 @@ jobs:
         with:
           name: VideoDock-windows-x64
           path: |
-            ${{ runner.temp }}/VideoDock-windows-x64.zip
             ${{ runner.temp }}/VideoDock-*-windows-x64-Setup.exe
           if-no-files-found: error
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830

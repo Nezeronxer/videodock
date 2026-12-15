@@ -15,9 +15,9 @@ MACOS_RELEASE_STEPS = [
     'Verify native macOS interface and real Engine in English and Russian',
     'Import Developer ID Application identity',
     'Build and verify application bundle',
-    'Notarize and verify macOS release ZIP',
+    'Notarize and verify macOS release DMG',
     'Verify native macOS automatic update and rollback',
-    'Upload verified macOS release ZIP',
+    'Upload verified macOS release DMG',
 ]
 
 
@@ -63,11 +63,13 @@ def succeeded(job, names):
 def require_macos_release_steps(jobs, version=None):
     steps = MACOS_RELEASE_STEPS
     label = 'notarized'
-    if version in ('0.2.5', '0.2.8', '0.2.9', '0.2.12'):
+    if version in ('0.2.5', '0.2.8', '0.2.9', '0.2.12', '0.2.14'):
         steps = ['Verify native macOS interface and real Engine in English and Russian',
                  'Import VideoDock signing identity', 'Build and verify application bundle',
                  'Verify project-signed macOS release ZIP', 'Verify native macOS automatic update and rollback',
                  'Upload verified macOS release ZIP']
+        if version == '0.2.14':
+            steps = [step.replace('release ZIP', 'release DMG') for step in steps]
         label = 'project-signed'
     for arch in ('x64', 'arm64'):
         matches = [job for job in jobs if job['name'].startswith(f'macos ({arch},')]
@@ -251,7 +253,7 @@ def verify_macos_archive(name, directory):
     with (directory / name).open('rb') as file:
         digest = hashlib.file_digest(file, 'sha256').hexdigest()
     require(sums.read_text() == f'{digest}  {name}\n',
-            'macOS release ZIP differs from the verified archive')
+            'macOS release DMG differs from the verified archive')
 
 
 def main():
@@ -315,12 +317,11 @@ def main():
         directory = Path(temporary)
         packages = {}
         specs = [
-            (windows, 'VideoDock-windows-x64', {'VideoDock-windows-x64.zip': f'VideoDock-{version}-windows-x64.zip',
-                 f'VideoDock-{version}-windows-x64-Setup.exe': f'VideoDock-{version}-windows-x64-Setup.exe'}),
+            (windows, 'VideoDock-windows-x64', {f'VideoDock-{version}-windows-x64-Setup.exe': f'VideoDock-{version}-windows-x64-Setup.exe'}),
             (linux, 'VideoDock-linux-arch-x86_64', {'VideoDock-linux-arch-x86_64.tar.gz': f'VideoDock-{version}-linux-arch-x86_64.tar.gz'}),
             (linux, 'VideoDock-linux-flatpak-x86_64', {f'VideoDock-{version}-linux-x86_64.flatpak': f'VideoDock-{version}-linux-x86_64.flatpak'}),
-            (macos, 'VideoDock-macos-release-x64', {'VideoDock-macos-x64.zip': f'VideoDock-{version}-macos-x64.zip'}),
-            (macos, 'VideoDock-macos-release-arm64', {'VideoDock-macos-arm64.zip': f'VideoDock-{version}-macos-arm64.zip'}),
+            (macos, 'VideoDock-macos-release-x64', {'VideoDock-macos-x64.dmg': f'VideoDock-{version}-macos-x64.dmg'}),
+            (macos, 'VideoDock-macos-release-arm64', {'VideoDock-macos-arm64.dmg': f'VideoDock-{version}-macos-arm64.dmg'}),
         ]
         output = directory / 'release'
         output.mkdir()

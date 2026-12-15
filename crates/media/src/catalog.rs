@@ -1,3 +1,5 @@
+mod rutube;
+mod vine;
 use crate::{Auth, Entry, Format, Media, MediaKind, Protocol, ScopedCookie, Subtitle};
 use anyhow::{Result, anyhow, bail, ensure};
 use regex::Regex;
@@ -102,8 +104,11 @@ impl Catalog {
                 .inspect(value, auth)
                 .await;
         }
+        if matches!(host, "rutube.ru" | "www.rutube.ru") {
+            return self.rutube(&url).await;
+        }
         if domain(host, "vine.co") {
-            bail!("Vine: сервис закрыт; медиапоток не предоставляется")
+            return self.vine(&url).await;
         }
         if domain(host, "vimeo.com") {
             return self.vimeo(&url, auth).await;
@@ -139,7 +144,9 @@ impl Catalog {
         {
             return self.likee(&url, auth).await;
         }
-        if host == "tv.naver.com" || host == "tv.naver.tv" || host == "m.tv.naver.com" {
+        if matches!(host, "tv.naver.com" | "tv.naver.tv" | "m.tv.naver.com")
+            || naver_clip_id(&url).is_some()
+        {
             return self.naver(&url, auth).await;
         }
         let mut response = self.source_get(&url, &url, auth).await?;
@@ -159,7 +166,7 @@ impl Catalog {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
-            .to_owned();
+            .to_ascii_lowercase();
         if is_media_type(&content_type) {
             return Ok(direct_media(
                 &final_url,
@@ -169,11 +176,18 @@ impl Catalog {
         }
         if direct_extension(&final_url) {
             let size = response.content_length();
-            let sample = response
-                .chunk()
-                .await
-                .map_err(|_| anyhow!("Не удалось проверить прямую медиассылку"))?
-                .ok_or_else(|| anyhow!("Прямая медиассылка вернула пустой ответ"))?;
+            // A network chunk can end in the middle of the file signature.
+            let mut sample = Vec::new();
+            while sample.len() < 4096 && !media_signature(&sample) {
+                let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| anyhow!("Не удалось проверить прямую медиассылку"))?
+                else {
+                    break;
+                };
+                sample.extend_from_slice(&chunk[..chunk.len().min(4096 - sample.len())]);
+            }
             ensure!(
                 media_signature(&sample),
                 "Прямая ссылка не вернула узнаваемый медиаконтейнер или манифест"
@@ -181,6 +195,18 @@ impl Catalog {
             return Ok(direct_media(&final_url, &content_type, size));
         }
         let text = body(response).await?;
+        if text
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .next()
+            .is_some_and(|s| s.trim() == "#EXTM3U")
+        {
+            return Ok(direct_media(
+                &final_url,
+                "application/vnd.apple.mpegurl",
+                None,
+            ));
+        }
         if domain(host, "tiktok.com") {
             let mut media = parse_tiktok(&final_url, &text)?;
             let cookie = if auth.cookie_header.is_empty() {
@@ -275,10 +301,21 @@ impl Catalog {
             if same_origin(&current, origin) && !auth.cookie_header.is_empty() {
                 request = request.header(reqwest::header::COOKIE, &auth.cookie_header);
             }
-            let response = request
-                .send()
-                .await
-                .map_err(|_| anyhow!("Не удалось открыть страницу: проверьте сеть и прокси"))?;
+            let response = metadata_get(
+                request,
+                cfg!(target_os = "android") && auth.cookie_header.is_empty(),
+            )
+            .await;
+            let response = response.map_err(|error| {
+                #[cfg(target_os = "android")]
+                if domain(current.host_str().unwrap_or_default(), "tiktok.com") {
+                    return anyhow!(
+                        "Не удалось подключиться к TikTok. Проверьте доступность сайта в этой сети."
+                    );
+                }
+                anyhow::Error::new(error.without_url())
+                    .context("Не удалось открыть страницу: проверьте сеть и прокси")
+            })?;
             if response.status().is_redirection() {
                 let location = response
                     .headers()
@@ -299,11 +336,8 @@ impl Catalog {
         bail!("Слишком много перенаправлений")
     }
     async fn get_json(&self, url: Url) -> Result<Value> {
-        let response = self
-            .http
-            .get(url)
-            .header("User-Agent", "VideoDock/0.2")
-            .send()
+        let request = self.http.get(url).header("User-Agent", APP_UA);
+        let response = metadata_get(request, cfg!(target_os = "android"))
             .await
             .map_err(|_| anyhow!("Не удалось запросить публичный API сервиса"))?;
         json_response(response).await
@@ -507,6 +541,18 @@ impl Catalog {
             "Не удалось подтвердить длительность фильма"
         );
         {
+            let seconds: Vec<_> = minutes.iter().map(|minutes| minutes * 60.0).collect();
+            if film["claims"]["P272"].as_array().is_some_and(|studios| {
+                studios.iter().any(|studio| {
+                    studio["rank"] != "deprecated"
+                        && studio["mainsnak"]["datavalue"]["value"]["id"] == "Q141336"
+                })
+            }) && let Ok(Some(mut media)) = self.mosfilm(film, &seconds).await
+            {
+                media.url = origin.to_string();
+                media.title.push_str(" [RUTUBE]");
+                return Ok(media);
+            }
             let mut channels = Vec::new();
             for property in ["P750", "P272"] {
                 for claim in film["claims"][property]
@@ -548,7 +594,6 @@ impl Catalog {
             }
             if !channels.is_empty() {
                 let youtube = crate::youtube::YouTube::new(self.proxy.as_deref()).await?;
-                let seconds: Vec<_> = minutes.iter().map(|minutes| minutes * 60.0).collect();
                 let parts = youtube_parts(film, &channels, &seconds);
                 let youtube_claims = youtube_claims_to_inspect(film, parts.as_deref().unwrap_or(&[]));
                 let mut inspected = Vec::new();
@@ -1756,15 +1801,37 @@ mod open_film_tests {
     }
 }
 
+// Only anonymous GET requests are safe to repeat here. Respect access denials and Retry-After.
+async fn metadata_get(request: reqwest::RequestBuilder, retry: bool) -> reqwest::Result<Response> {
+    let next = retry.then(|| request.try_clone()).flatten();
+    let response = request.send().await;
+    if let Some(next) = next {
+        let transient = match &response {
+            Ok(r) => matches!(r.status().as_u16(), 500 | 502 | 503 | 504)
+                && !r.headers().contains_key(reqwest::header::RETRY_AFTER),
+            Err(e) => e.is_timeout() || e.is_connect() || e.is_request(),
+        };
+        if transient {
+            drop(response);
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            return next.send().await;
+        }
+    }
+    response
+}
+
 fn check_status(status: StatusCode) -> Result<()> {
     match status.as_u16() {
         200..=299 => Ok(()),
+        #[cfg(target_os = "android")]
+        401 | 403 => bail!("Сервис отказал в доступе (HTTP {}).", status.as_u16()),
+        #[cfg(not(target_os = "android"))]
         401 | 403 => bail!(
             "Сервис отказал в доступе (HTTP{}): требуется вход, подтверждение браузера или доступ в регионе",
             status.as_u16()
         ),
         429 => bail!("Сервис ограничил частоту запросов; повторите позже"),
-        _ => bail!("Сервис вернул HTTP{}", status.as_u16()),
+        _ => bail!("Сервис вернул HTTP {}", status.as_u16()),
     }
 }
 async fn body(mut response: Response) -> Result<String> {
@@ -1920,9 +1987,10 @@ fn source_headers(origin: &Url) -> BTreeMap<String, String> {
     ])
 }
 fn protocol(value: &str, mime: &str) -> Protocol {
+    let mime = mime.to_ascii_lowercase();
     let path = Url::parse(value)
         .ok()
-        .map(|u| u.path().to_owned())
+        .map(|u| u.path().to_ascii_lowercase())
         .unwrap_or_default();
     if path.ends_with(".m3u8") || mime.contains("mpegurl") {
         Protocol::Hls
@@ -2042,6 +2110,7 @@ fn direct_media(url: &Url, mime: &str, size: Option<u64>) -> Media {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
+    let mime = mime.to_ascii_lowercase();
     let audio = (mime.starts_with("audio/") && !mime.contains("mpegurl"))
         || ["mp3", "m4a", "ogg", "opus", "flac", "aac", "wav"].contains(&extension.as_str());
     let mut media = base_media(url);
@@ -2051,9 +2120,11 @@ fn direct_media(url: &Url, mime: &str, size: Option<u64>) -> Media {
         MediaKind::Video
     };
     let mut stream =
-        format(url, "source", url.as_str(), mime, audio).expect("already validated HTTP URL");
+        format(url, "source", url.as_str(), &mime, audio).expect("already validated HTTP URL");
     stream.headers.insert("User-Agent".into(), APP_UA.into());
-    stream.size = size;
+    if stream.protocol == crate::Protocol::Http {
+        stream.size = size;
+    }
     media.formats.push(stream);
     media
 }
@@ -3374,6 +3445,10 @@ impl Catalog {
         let response = self.source_get(url, url, auth).await?;
         let origin = response.url().clone();
         let page = body(response).await?;
+        ensure!(
+            origin.path().trim_end_matches('/') != "/notfound",
+            "Likee: видео не найдено"
+        );
         let id = capture(origin.path(), r"/(?:video/)?([0-9]{8,})(?:/)?$");
         if let Some(id) = id {
             let response = self
@@ -3389,12 +3464,28 @@ impl Catalog {
             return finish(generic);
         }
         bail!(
-            "Likee: профиль или ссылка не предоставили публичный post id; профильная пагинация требует отдельной проверки API"
+            "Likee: не удалось найти ролик. Укажите прямую ссылку на видео."
         )
     }
     async fn naver(&self, url: &Url, auth: &Auth) -> Result<Media> {
-        let page = body(self.source_get(url, url, auth).await?).await?;
-        let (video_id,key)=naver_ticket(&page).ok_or_else(||anyhow!("NaverTV: публичный playback ticket не найден; новая Clip-схема или вход требуют отдельной поддержки"))?;
+        let response = self.source_get(url, url, auth).await?;
+        if let Some(id) = naver_clip_id(response.url()) {
+            drop(response);
+            let endpoint = api_url(
+                "https://api-videohub.naver.com/shortformhub/feeds/v9/card",
+                &[
+                    ("seedMediaId", &id),
+                    ("serviceType", "NTV"),
+                    ("recType", "AIRS"),
+                    ("seedType", "SPECIFIC"),
+                    ("mediaType", "VOD"),
+                ],
+            )?;
+            return parse_naver_clip(url, &id, &self.get_json(endpoint).await?);
+        }
+        let page = body(response).await?;
+        let (video_id, key) = naver_ticket(&page)
+            .ok_or_else(|| anyhow!("NaverTV не предоставил данные для воспроизведения"))?;
         ensure!(
             video_id.chars().all(|ch| ch.is_ascii_alphanumeric()),
             "NaverTV: неверный video id"
@@ -3539,6 +3630,101 @@ fn parse_likee(origin: &Url, data: &Value, html: &str) -> Result<Media> {
     )?);
     finish(media)
 }
+fn naver_clip_id(url: &Url) -> Option<String> {
+    if url.host_str() != Some("m.naver.com")
+        || !matches!(
+            url.path().trim_end_matches('/'),
+            "/shorts" | "/shorts/oembed"
+        )
+        || !url
+            .query_pairs()
+            .any(|(k, v)| k == "serviceType" && v == "NTV")
+    {
+        return None;
+    }
+    url.query_pairs().find_map(|(k, v)| {
+        (k == "seedMediaId" && v.len() == 36 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+            .then(|| v.into_owned())
+    })
+}
+
+fn parse_naver_clip(origin: &Url, id: &str, data: &Value) -> Result<Media> {
+    let clip = &data["card"]["content"];
+    ensure!(
+        clip["mediaId"] == id && clip["serviceType"] == "NTV",
+        "NaverTV вернул другой клип"
+    );
+    ensure!(
+        clip["vod"]["playable"] == true && clip.get("error").is_none_or(Value::is_null),
+        "NaverTV: клип недоступен"
+    );
+    if let Some(requested) = origin
+        .path()
+        .strip_prefix("/v/")
+        .map(|v| v.trim_end_matches('/'))
+    {
+        ensure!(clip["contentId"] == requested, "NaverTV вернул другой клип");
+    }
+    if let Some(requested) = naver_clip_id(origin) {
+        ensure!(id == requested, "NaverTV вернул другой клип");
+    }
+    let mpd = &clip["vod"]["playback"]["MPD"][0];
+    ensure!(
+        mpd["@nvod:videoId"] == id
+            && mpd["@type"] == "static"
+            && mpd.get("ContentProtection").is_none()
+            && mpd["Period"][0].get("ContentProtection").is_none()
+            && mpd["Period"].as_array().is_some_and(|v| v.len() == 1),
+        "NaverTV: неподдерживаемый формат клипа"
+    );
+    let mut media = base_media(origin);
+    media.id = id.into();
+    media.title = text(clip, "title");
+    media.duration = duration(&mpd["@mediaPresentationDuration"]);
+    for set in mpd["Period"][0]["AdaptationSet"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if set["@mimeType"] != "video/mp4" || set.get("ContentProtection").is_some() {
+            continue;
+        }
+        for item in set["Representation"].as_array().into_iter().flatten() {
+            if item.get("ContentProtection").is_some() || item.get("SegmentTemplate").is_some() {
+                continue;
+            }
+            let Some(url) = item["BaseURL"][0].as_str() else {
+                continue;
+            };
+            let Some((video, audio)) = item["@codecs"].as_str().and_then(|c| c.split_once(','))
+            else {
+                continue;
+            };
+            if !url.starts_with("https://") || !audio.trim().starts_with("mp4a") {
+                continue;
+            }
+            let mut f = format(
+                origin,
+                &format!("clip-{}", media.formats.len()),
+                url,
+                "video/mp4",
+                false,
+            )?;
+            // Use the bounded range downloader for large Clip responses on mobile networks.
+            #[cfg(target_os = "android")]
+            f.headers.insert("Range".into(), "bytes=0-".into());
+            f.width = uint(&item["@width"]).and_then(|v| v.try_into().ok());
+            f.height = uint(&item["@height"]).and_then(|v| v.try_into().ok());
+            f.fps = number(&item["@frameRate"]);
+            f.bitrate = uint(&item["@bandwidth"]);
+            f.video_codec = Some(video.trim().into());
+            f.audio_codec = Some(audio.trim().into());
+            media.formats.push(f);
+        }
+    }
+    finish(media)
+}
+
 fn naver_ticket(html: &str) -> Option<(String, String)> {
     let video_id = capture(
         html,
@@ -3978,12 +4164,46 @@ fn parse_html(origin: &Url, html: &str) -> Result<Media> {
             }
         }
     }
+    if let Some(id) = tumblr_post_id(origin)
+        && (media.title.starts_with('@') || media.title.starts_with("Post by @"))
+    {
+        let title = Selector::parse("title").unwrap();
+        let caption = document
+            .select(&title)
+            .next()
+            .map(|e| e.text().collect::<String>())
+            .unwrap_or_default();
+        let first = caption
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .split(" – @")
+            .next()
+            .unwrap_or_default()
+            .trim();
+        media.title = if first.is_empty() || first.starts_with('@') {
+            format!("Tumblr {id}")
+        } else {
+            first.to_owned()
+        };
+    }
     let mut seen = HashSet::new();
     media
         .formats
         .retain(|stream| seen.insert(stream.url.clone()));
     Ok(media)
 }
+fn tumblr_player<'a>(data: &'a Value, id: &str) -> Option<(&'a Value, &'a str)> {
+    let post = data["posts"].as_array()?.iter().find(|p| {
+        (p["id"] == id || p["id"].as_u64().is_some_and(|n| n.to_string() == id))
+            && p["state"].as_str().is_none_or(|s| s == "published")
+    })?;
+    ["video-player", "regular-body"]
+        .into_iter()
+        .find_map(|key| post[key].as_str().filter(|s| !s.trim().is_empty()))
+        .map(|html| (post, html))
+}
+
 fn tumblr_post_id(url: &Url) -> Option<&str> {
     let host = url.host_str()?;
     if !domain(host, "tumblr.com") {
@@ -4249,6 +4469,26 @@ impl Catalog {
                 "Flickr: короткая ссылка ведёт на другой сервис"
             );
         }
+        // The public player also works when Flickr's REST metadata service is down.
+        let parts: Vec<_> = origin
+            .path_segments()
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect();
+        if let ["photos", _, id] = parts.as_slice()
+            && id.bytes().all(|ch| ch.is_ascii_digit())
+            && auth.cookie_header.is_empty()
+        {
+            let embed = Url::parse(&format!("https://embedr.flickr.com/photos/{id}"))?;
+            if let Ok(response) = self.source_get(&embed, &embed, auth).await
+                && response.url().host_str() == Some("embedr.flickr.com")
+                && let Ok(html) = body(response).await
+                && let Some(media) = flickr_player(&origin, id, &html)
+            {
+                return Ok(media);
+            }
+        }
         let page = body(self.source_get(&origin, url, auth).await?).await?;
         let mut key = capture(&page, r#"api\.site_key\s*=\s*["']([A-Za-z0-9]+)["']"#);
         if key.is_none() {
@@ -4265,12 +4505,6 @@ impl Catalog {
         }
         let key =
             key.ok_or_else(|| anyhow!("Flickr: текущий публичный API identifier не найден"))?;
-        let parts: Vec<_> = origin
-            .path_segments()
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .collect();
         if let Some(index) = parts
             .iter()
             .position(|part| *part == "albums" || *part == "sets")
@@ -4381,10 +4615,21 @@ impl Catalog {
         bail!("Flickr: photostream не выгружен полностью после 100 страниц")
     }
     async fn tumblr(&self, url: &Url, auth: &Auth, depth: u8) -> Result<Media> {
-        let page = body(self.source_get(url, url, auth).await?).await?;
-        let direct = parse_html(url, &page)?;
-        if !direct.formats.is_empty() {
-            return finish(direct);
+        let id = tumblr_post_id(url);
+        match self.source_get(url, url, auth).await {
+            Ok(response) => {
+                let direct = parse_html(url, &body(response).await?)?;
+                if !direct.formats.is_empty() {
+                    return finish(direct);
+                }
+            }
+            // The public post API is hosted on the blog subdomain. Never retry a denial.
+            Err(e)
+                if id.is_some()
+                    && auth.cookie_header.is_empty()
+                    && e.downcast_ref::<reqwest::Error>()
+                        .is_some_and(|cause| cause.is_connect() || cause.is_timeout()) => {}
+            Err(e) => return Err(e),
         }
         let host = url.host_str().unwrap_or_default();
         let parts: Vec<_> = url
@@ -4405,7 +4650,6 @@ impl Catalog {
                     .all(|ch| ch.is_ascii_alphanumeric() || ch == '-'),
             "Tumblr: неверный blog id"
         );
-        let id = tumblr_post_id(url);
         let endpoint = api_url(
             &format!("https://{blog}.tumblr.com/api/read/json"),
             &[("type", "video"), ("num", "50")],
@@ -4416,17 +4660,19 @@ impl Catalog {
             let payload = body(self.source_get(&endpoint, url, auth).await?).await?;
             let data = json_after(&payload, "tumblr_api_read")
                 .ok_or_else(|| anyhow!("Tumblr: публичный video API не распознан"))?;
-            let post = data["posts"]
-                .as_array()
-                .and_then(|posts| posts.first())
-                .ok_or_else(|| anyhow!("Tumblr: видео недоступно"))?;
-            let player = text(post, "video-player");
-            let mut media = parse_html(url, &player)?;
-            media.title = html_text(&text(post, "video-caption"));
+            let (post, player) = tumblr_player(&data, id)
+                .ok_or_else(|| anyhow!("Tumblr: в указанном посте нет доступного видео"))?;
+            let mut media = parse_html(url, player)?;
+            let title = html_text(&text(post, "video-caption"));
+            media.title = if title.is_empty() {
+                format!("Tumblr {id}")
+            } else {
+                title
+            };
             if !media.formats.is_empty() {
                 return finish(media);
             }
-            if let Some(embed) = embedded_player(url, &player) {
+            if let Some(embed) = embedded_player(url, player) {
                 return Box::pin(self.inspect_inner(embed.as_str(), &Auth::default(), depth + 1))
                     .await;
             }
@@ -4483,6 +4729,27 @@ fn flickr_entry(item: &Value, owner: &str) -> Entry {
         ..Default::default()
     }
 }
+fn flickr_player(origin: &Url, id: &str, html: &str) -> Option<Media> {
+    let mut media = parse_html(origin, html).ok()?;
+    media.formats.retain_mut(|stream| {
+        let Ok(url) = crate::validate_url(&stream.url) else {
+            return false;
+        };
+        let path: Vec<_> = url.path().trim_end_matches('/').split('/').collect();
+        let ["", "photos", _, photo_id, "play", quality, _] = path.as_slice() else {
+            return false;
+        };
+        if *photo_id != id || url.scheme() != "https" || url.host_str() != Some("www.flickr.com") {
+            return false;
+        }
+        stream.height = quality.strip_suffix('p').and_then(|v| v.parse().ok());
+        true
+    });
+    media.id = id.to_owned();
+    media.entries.clear();
+    finish(media).ok()
+}
+
 fn parse_flickr(origin: &Url, info: &Value, payload: &Value) -> Result<Media> {
     ensure!(
         info["stat"] == "ok" && payload["stat"] == "ok",
@@ -4660,6 +4927,45 @@ mod tests {
         assert!(parse_likee(&origin("likee.video"), &json!({"code":40004}), "").is_err());
     }
     #[test]
+    fn naver_clip_requires_the_requested_public_video() {
+        let id = "13777575B2AB6DB852D80298BD90FA246E42";
+        let url = Url::parse(&format!(
+            "https://m.naver.com/shorts/?seedMediaId={id}&serviceType=NTV"
+        ))
+        .unwrap();
+        assert_eq!(naver_clip_id(&url).as_deref(), Some(id));
+        assert!(
+            naver_clip_id(
+                &Url::parse("https://m.naver.com/shorts/?seedMediaId=bad&serviceType=NTV").unwrap()
+            )
+            .is_none()
+        );
+        let mut data = json!({"card":{"content":{"serviceType":"NTV","mediaId":id,"vod":{
+        "playable":true,"playback":{"MPD":[{"@nvod:videoId":id,"@type":"static",
+        "@mediaPresentationDuration":"PT4M13.483S","Period":[{"AdaptationSet":[
+            {"@mimeType":"video/mp4","Representation":[{"@codecs":"avc1,mp4a.40.2",
+            "@height":"720","BaseURL":["https://example.org/movie.mp4"]}]}
+        ]}]}]}}}}});
+        let media = parse_naver_clip(&url, id, &data).unwrap();
+        assert_eq!(media.formats[0].height, Some(720));
+        assert_eq!(media.duration, Some(253.483));
+        assert!(parse_naver_clip(&url, "other", &data).is_err());
+        assert!(
+            parse_naver_clip(
+                &Url::parse("https://tv.naver.com/v/123").unwrap(),
+                id,
+                &data
+            )
+            .is_err()
+        );
+        data["card"]["content"]["vod"]["playback"]["MPD"][0]["Period"][0]["ContentProtection"] =
+            json!([{}]);
+        assert!(parse_naver_clip(&url, id, &data).is_err());
+        data["card"]["content"]["vod"]["playable"] = json!(false);
+        assert!(parse_naver_clip(&url, id, &data).is_err());
+    }
+
+    #[test]
     fn naver_legacy_ticket_and_vod() {
         assert_eq!(
             naver_ticket(r#"{"videoId":"ABCD","inKey":"fixture-key"}"#),
@@ -4669,6 +4975,25 @@ mod tests {
         assert_eq!(media.formats[0].height, Some(720));
         assert_eq!(media.subtitles[0].language, "ko");
     }
+    #[test]
+    fn flickr_embed_only_accepts_the_requested_video() {
+        let url = Url::parse("https://www.flickr.com/photos/example/123").unwrap();
+        let player = r#"<title>Test</title><video src="https://www.flickr.com/photos/example/123/play/720p/abc/"></video>"#;
+        let media = flickr_player(&url, "123", player).unwrap();
+        assert_eq!(media.title, "Test");
+        assert_eq!(media.formats[0].height, Some(720));
+        assert!(flickr_player(&url, "456", player).is_none());
+        assert!(
+            flickr_player(
+                &url,
+                "123",
+                &player.replace("www.flickr.com", "www.flickr.com.invalid")
+            )
+            .is_none()
+        );
+        assert!(flickr_player(&url, "123", "<img src='photo.jpg'>").is_none());
+    }
+
     #[test]
     fn flickr_approved_video_streams() {
         let data = fixture("flickr");
@@ -4795,6 +5120,35 @@ mod tests {
         assert!(parse_facebook(&origin("www.facebook.com"), image_only).is_err());
     }
     #[test]
+    fn tumblr_api_only_uses_the_requested_public_post() {
+        let data = json!({"posts":[
+            {"id":"234", "video-player":"other"},
+            {"id":123, "state":"published", "regular-body":"<video src='https://example.org/movie.mp4'></video>"},
+            {"id":"456", "state":"private", "video-player":"private"}
+        ]});
+        let (_, html) = tumblr_player(&data, "123").unwrap();
+        let origin = Url::parse("https://www.tumblr.com/staff/123/demo").unwrap();
+        assert_eq!(
+            parse_html(&origin, html).unwrap().formats[0].url,
+            "https://example.org/movie.mp4"
+        );
+        assert_eq!(tumblr_player(&data, "234").unwrap().1, "other");
+        assert!(tumblr_player(&data, "456").is_none());
+        assert!(tumblr_player(&data, "999").is_none());
+    }
+    #[test]
+    fn tumblr_post_uses_caption_instead_of_the_same_author_for_every_file() {
+        let url = Url::parse("https://www.tumblr.com/staff/123/demo").unwrap();
+        let page = r#"<meta property="og:title" content="@staff"><title>A clip – @staff on Tumblr</title>"#;
+        assert_eq!(parse_html(&url, page).unwrap().title, "A clip");
+        assert_eq!(
+            parse_html(&url, r#"<meta property="og:title" content="@staff">"#)
+                .unwrap()
+                .title,
+            "Tumblr 123"
+        );
+    }
+    #[test]
     fn tumblr_post_excludes_other_posts_from_jsonld_and_npf() {
         let page = r#"<script type="application/ld+json">[{"@type":"VideoObject","mainEntityOfPage":{"@id":"https://www.tumblr.com/staff/123/wanted"},"name":"Wanted","duration":"PT10S","contentUrl":"https://media.example/wanted.mp4"},{"@type":"VideoObject","mainEntityOfPage":{"@id":"https://www.tumblr.com/staff/456/recommended"},"name":"Recommendation","duration":"PT90S","contentUrl":"https://media.example/unrelated.mp4"}]</script><script id="___INITIAL_STATE___" type="application/json">{"posts":[{"idString":"123","content":[{"type":"video","media":{"url":"https://media.example/wanted.mp4"}}]},{"idString":"456","content":[{"type":"video","media":{"url":"https://media.example/unrelated.mp4"}}]}]}</script>"#;
         for address in [
@@ -4898,6 +5252,103 @@ mod delivery_tests {
         );
         assert!(issued_cookie(&url, &headers, "tt_chain_token", "tiktok.com").is_none());
     }
+    #[tokio::test]
+    async fn direct_mp4_header_can_span_http_chunks() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/test.mp4", listener.local_addr().unwrap());
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n\0\0\0\x18\r\n8\r\nftypisom\r\n0\r\n\r\n").await.unwrap();
+        };
+        let catalog = Catalog::new(None).unwrap();
+        let auth = Auth::default();
+        let (_, result) = tokio::join!(server, catalog.inspect(&url, &auth));
+        assert_eq!(result.unwrap().formats[0].url, url);
+    }
+
+    #[tokio::test]
+    async fn extensionless_hls_is_detected_by_content_type_or_header() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for mime in ["application/x-mpegURL", "text/plain"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/stream", listener.local_addr().unwrap());
+            let server = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                assert!(socket.read(&mut buf).await.unwrap() > 0);
+                let body = "#EXTM3U\n#EXTINF:1,\ntrack.ts\n#EXT-X-ENDLIST\n";
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            };
+            let catalog = Catalog::new(None).unwrap();
+            let auth = Auth::default();
+            let (_, result) = tokio::join!(server, catalog.inspect(&url, &auth));
+            let media = result.unwrap();
+            assert_eq!(media.formats[0].protocol, crate::Protocol::Hls);
+            assert_eq!(media.formats[0].size, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn public_metadata_retries_only_transient_responses_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let client = Client::builder().no_proxy().build().unwrap();
+        for (status, retry, delay, count) in [
+            (502, true, "", 2),
+            (503, false, "", 1),
+            (403, true, "", 1),
+            (503, true, "Retry-After: 90\r\n", 1),
+            (429, true, "", 1),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/api", listener.local_addr().unwrap());
+            let server = async {
+                for _ in 0..count {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = [0; 2048];
+                    assert!(socket.read(&mut buf).await.unwrap() > 0);
+                    socket.write_all(format!("HTTP/1.1 {status} Test\r\n{delay}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                }
+                drop(listener);
+            };
+            let (_, response) = tokio::time::timeout(Duration::from_secs(4), async {
+                tokio::join!(server, metadata_get(client.get(url), retry))
+            })
+            .await
+            .unwrap();
+            assert_eq!(response.unwrap().status().as_u16(), status);
+        }
+    }
+
+    #[test]
+    fn adaptive_urls_never_use_the_manifest_size_as_the_movie_size() {
+        for (path, mime, protocol) in [
+            (
+                "stream",
+                "application/x-mpegURL; charset=UTF-8",
+                crate::Protocol::Hls,
+            ),
+            ("index.M3U8", "text/plain", crate::Protocol::Hls),
+            (
+                "live.MPD",
+                "application/octet-stream",
+                crate::Protocol::Dash,
+            ),
+            ("stream", "Application/Dash+XML", crate::Protocol::Dash),
+        ] {
+            let url = Url::parse(&format!("https://example.org/{path}")).unwrap();
+            let media = direct_media(&url, mime, Some(123));
+            assert_eq!(media.formats[0].protocol, protocol);
+            assert_eq!(media.formats[0].size, None);
+        }
+        let url = Url::parse("https://example.org/track").unwrap();
+        let media = direct_media(&url, "AUDIO/MP4", Some(321));
+        assert_eq!(media.kind, MediaKind::Audio);
+        assert_eq!(media.formats[0].size, Some(321));
+    }
+
     #[test]
     fn binary_media_sniff_does_not_accept_html_or_webp() {
         assert!(media_signature(b"\0\0\0\x18ftypisom"));

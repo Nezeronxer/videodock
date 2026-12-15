@@ -16,9 +16,9 @@ fn cached_update_survives_startup_and_failed_network_check() {
         "linux-arch-x86_64.tar.gz"
     } else if cfg!(target_os = "macos") {
         if cfg!(target_arch = "aarch64") {
-            "macos-arm64.zip"
+            "macos-arm64.dmg"
         } else {
-            "macos-x64.zip"
+            "macos-x64.dmg"
         }
     } else {
         "windows-x64-Setup.exe"

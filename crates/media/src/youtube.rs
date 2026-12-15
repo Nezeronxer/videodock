@@ -517,6 +517,10 @@ mod input_links {
             assert!(!error.contains("войдите") && !error.contains("private-fixture"));
         }
         assert!(unavailable_message(IpBan).contains("сетевого адреса"));
+        for reason in [IpBan, Captcha, LoginRequired, Private, AgeRestricted] {
+            assert!(unavailable_message(reason).contains("аккаунт"));
+        }
+        assert!(!unavailable_message(Geoblocked).contains("аккаунт"));
         assert!(unavailable_message(Private).contains("закрытое"));
     }
 
@@ -554,11 +558,12 @@ fn retry_public_player(error: &PipeError) -> bool {
 fn unavailable_message(reason: rustypipe::error::UnavailabilityReason) -> &'static str {
     use rustypipe::error::UnavailabilityReason::*;
     match reason {
-        IpBan | Captcha => "YouTube требует подтверждения для этого сетевого адреса.",
+        IpBan | Captcha => "YouTube требует подтверждения для этого сетевого адреса. Для скачивания некоторых видео нужен вход в аккаунт YouTube во встроенном браузере.",
+        LoginRequired => "Для скачивания этого видео нужен вход в аккаунт YouTube во встроенном браузере VideoDock.",
         VpnBan => "YouTube отклонил это VPN-подключение.",
         Geoblocked => "YouTube: видео недоступно в этом регионе.",
-        AgeRestricted => "YouTube: видео с возрастным ограничением.",
-        Private => "YouTube: закрытое видео.",
+        AgeRestricted => "YouTube: для подтверждения возраста нужен вход в аккаунт во встроенном браузере.",
+        Private => "YouTube: закрытое видео. Нужен вход в аккаунт с доступом к этому видео.",
         Paid | Premium | MembersOnly => "YouTube: у видео ограниченный доступ.",
         OfflineLivestream => "YouTube: трансляция сейчас не идёт.",
         UnsupportedClient => "YouTube не поддерживает эту версию клиента.",

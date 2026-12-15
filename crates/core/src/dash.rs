@@ -1232,8 +1232,12 @@ pub async fn download_dash(
         safe_existing(&output)?;
         let mut file = File::create(&temporary).await?;
         for path in &paths[position..position + length] {
-            let mut input = File::open(path).await?;
-            tokio::select! {biased;_ = cancel.cancelled()=>bail!("Загрузка приостановлена"),r=tokio::io::copy(&mut input,&mut file)=>{r?;}};
+            let input = File::open(path).await?;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => bail!("Загрузка приостановлена"),
+                result = crate::transfer::copy_file(input, &mut file) => { result?; }
+            }
         }
         file.flush().await?;
         drop(file);
