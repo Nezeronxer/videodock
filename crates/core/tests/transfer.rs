@@ -631,3 +631,87 @@ async fn pausing_a_small_response_flushes_buffered_bytes() {
     assert!(result.is_err());
     assert_eq!(tokio::fs::read(path).await.unwrap(), b"abc");
 }
+
+#[tokio::test]
+async fn empty_interruption_and_server_capped_ranges_recover_in_order() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/file", listener.local_addr().unwrap());
+    let server = async {
+        for (range, head, body) in [
+            ("", "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n", ""),
+            ("", "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n", "ab"),
+            (
+                "bytes=2-",
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-3/6\r\nContent-Length: 2\r\n",
+                "cd",
+            ),
+            (
+                "bytes=4-",
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\nContent-Length: 2\r\n",
+                "ef",
+            ),
+        ] {
+            let response = format!("{head}ETag: \"stable\"\r\nConnection: close\r\n\r\n{body}");
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let len = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..len]).to_ascii_lowercase();
+            if range.is_empty() {
+                assert!(!request.contains("range:"));
+            } else {
+                assert!(request.contains(&format!("range: {range}\r\n")));
+                assert!(request.contains("if-range: \"stable\""));
+            }
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("media.part");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::try_join!(server, async {
+            download(
+                &reqwest::Client::new(),
+                &url,
+                &BTreeMap::new(),
+                &path,
+                &CancellationToken::new(),
+                &Limiter::new(0),
+                Arc::new(|_| {}),
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(tokio::fs::read(path).await.unwrap(), b"abcdef");
+}
+
+#[tokio::test]
+async fn partial_response_without_total_is_not_a_complete_file() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/media", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        assert!(socket.read(&mut request).await.unwrap() > 0);
+        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/*\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc").await.unwrap();
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("media.part");
+    let error = download(
+        &reqwest::Client::new(),
+        &url,
+        &BTreeMap::new(),
+        &path,
+        &CancellationToken::new(),
+        &Limiter::new(0),
+        Arc::new(|_| {}),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("полный размер"));
+    assert!(!path.exists());
+    server.await.unwrap();
+}

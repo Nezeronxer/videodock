@@ -524,7 +524,7 @@ pub async fn run(
                     adaptive::download_hls(
                         &client,
                         &format,
-                        &staging_dir.join(format!("hls-{index}")),
+                        &staging_dir.join(format!("hls-{index}-{identity}")),
                         &cancel,
                         &limiter,
                         callback.clone(),

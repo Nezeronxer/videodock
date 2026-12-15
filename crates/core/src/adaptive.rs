@@ -48,7 +48,7 @@ async fn bytes_response(
         "Медиасервер вернул HTTP {}",
         response.status().as_u16()
     );
-    if let Some((start, _)) = range {
+    if let Some((start, len)) = range {
         ensure!(
             response.status() == reqwest::StatusCode::PARTIAL_CONTENT,
             "Сервер проигнорировал диапазон HLS"
@@ -58,7 +58,9 @@ async fn bytes_response(
                 .headers()
                 .get("Content-Range")
                 .and_then(|s| s.to_str().ok())
-                .is_some_and(|s| s.starts_with(&format!("bytes {start}-"))),
+                .and_then(|s| s.strip_prefix(&format!("bytes {start}-{}/", start + (len - 1))))
+                .is_some_and(|total| total == "*"
+                    || total.parse::<u64>().is_ok_and(|n| n > start + (len - 1))),
             "Неверный диапазон HLS"
         );
     }
@@ -300,6 +302,13 @@ async fn decrypt(source: &Path, target: &Path, key: &[u8], iv: &[u8]) -> Result<
     Ok(())
 }
 
+async fn segment_size(task: Option<impl Future<Output = Result<u64>>>) -> Result<u64> {
+    match task {
+        Some(task) => task.await,
+        None => Ok(0),
+    }
+}
+
 pub async fn download_hls(
     client: &Client,
     format: &Format,
@@ -311,7 +320,7 @@ pub async fn download_hls(
     tokio::fs::create_dir_all(folder).await?;
     let mut seen = HashSet::new();
     let mut paths = Vec::new();
-    let mut maps = HashSet::new();
+    let mut last_map = None;
     let mut previous_range_end = 0;
     let started = Instant::now();
     let mut downloaded = 0u64;
@@ -331,71 +340,70 @@ pub async fn download_hls(
             bail!("HLS master должен быть раскрыт до начала загрузки")
         };
         let total_segments = playlist.segments.len();
-        for (index, segment) in playlist.segments.iter().enumerate() {
-            let sequence = playlist.media_sequence + index as u64;
-            if !seen.insert(sequence) {
-                continue;
-            }
-            if let Some(map) = &segment.map {
-                let uri = base.join(&map.uri)?.to_string();
-                if maps.insert(uri.clone()) {
-                    let path = folder.join(format!("init-{}.bin", maps.len()));
+        let mut cached_key = None;
+        // Keep large in-memory byte ranges serial. Ordinary fragments stream to separate files.
+        let width = if playlist.end_list && playlist.segments.iter().all(|s| s.byte_range.is_none())
+        {
+            3
+        } else {
+            1
+        };
+        for (batch, segments) in playlist.segments.chunks(width).enumerate() {
+            ensure!(!cancel.is_cancelled(), "Загрузка приостановлена");
+            let mut pending = Vec::with_capacity(width);
+            for (i, segment) in segments.iter().enumerate() {
+                let index = batch * width + i;
+                let sequence = playlist
+                    .media_sequence
+                    .checked_add(index as u64)
+                    .context("Неверный номер сегмента HLS")?;
+                if !seen.insert(sequence) {
+                    continue;
+                }
+                if let Some(map) = &segment.map {
+                    let uri = base.join(&map.uri)?.to_string();
                     let range = map
                         .byte_range
                         .as_ref()
                         .map(|r| (r.offset.unwrap_or(0), r.length));
-                    let headers =
-                        videodock_media::scoped_headers(&format.headers, &format.url, &uri)?;
-                    let data = bytes(
-                        client,
-                        &uri,
-                        &headers,
-                        64 * 1024 * 1024,
-                        range,
-                        cancel,
-                        &format.cookies,
-                    )
-                    .await?;
-                    tokio::fs::write(&path, data).await?;
-                    paths.push(path);
+                    if last_map
+                        .as_ref()
+                        .is_none_or(|(previous, span)| previous != &uri || *span != range)
+                    {
+                        last_map = Some((uri.clone(), range));
+                        let path = folder.join(format!("init-{sequence}.bin"));
+                        let headers =
+                            videodock_media::scoped_headers(&format.headers, &format.url, &uri)?;
+                        let data = bytes(
+                            client,
+                            &uri,
+                            &headers,
+                            64 * 1024 * 1024,
+                            range,
+                            cancel,
+                            &format.cookies,
+                        )
+                        .await?;
+                        tokio::fs::write(&path, data).await?;
+                        paths.push(path);
+                    }
                 }
-            }
-            let path = folder.join(format!("segment-{sequence}.bin"));
-            if !path.is_file() {
-                let part = folder.join(format!("segment-{sequence}.part"));
-                let uri = base.join(&segment.uri)?.to_string();
-                let headers = videodock_media::scoped_headers(&format.headers, &format.url, &uri)?;
-                if let Some(range) = &segment.byte_range {
+                let path = folder.join(format!("segment-{sequence}.bin"));
+                paths.push(path.clone());
+                let range = if let Some(range) = &segment.byte_range {
                     let start = range.offset.unwrap_or(previous_range_end);
                     previous_range_end = start
                         .checked_add(range.length)
                         .context("Диапазон HLS переполнен")?;
-                    let data = bytes(
-                        client,
-                        &uri,
-                        &headers,
-                        256 * 1024 * 1024,
-                        Some((start, range.length)),
-                        cancel,
-                        &format.cookies,
-                    )
-                    .await?;
-                    limiter.wait(data.len() as u64, cancel).await?;
-                    tokio::fs::write(&part, data).await?;
+                    Some((start, range.length))
                 } else {
-                    transfer::download_with_cookies(
-                        client,
-                        &uri,
-                        &headers,
-                        &format.cookies,
-                        &part,
-                        cancel,
-                        limiter,
-                        Arc::new(|_| {}),
-                    )
-                    .await?;
+                    None
+                };
+                if path.is_file() {
+                    downloaded += tokio::fs::metadata(&path).await?.len();
+                    continue;
                 }
-                match &segment.key {
+                let encryption = match &segment.key {
                     Some(key) if key.method != KeyMethod::None => {
                         ensure!(
                             key.method == KeyMethod::AES128
@@ -404,48 +412,97 @@ pub async fn download_hls(
                         );
                         let key_url =
                             base.join(key.uri.as_deref().context("Не указан ключ HLS")?)?;
-                        let headers = videodock_media::scoped_headers(
-                            &format.headers,
-                            &format.url,
-                            key_url.as_str(),
-                        )?;
-                        let key_bytes = bytes(
+                        if !playlist.end_list
+                            || cached_key.as_ref().is_none_or(|(url, _)| url != &key_url)
+                        {
+                            let headers = videodock_media::scoped_headers(
+                                &format.headers,
+                                &format.url,
+                                key_url.as_str(),
+                            )?;
+                            let key_bytes = bytes(
+                                client,
+                                key_url.as_str(),
+                                &headers,
+                                16,
+                                None,
+                                cancel,
+                                &format.cookies,
+                            )
+                            .await?;
+                            cached_key = Some((key_url, key_bytes));
+                        }
+                        Some((
+                            cached_key
+                                .as_ref()
+                                .context("Нет ключа сегмента HLS")?
+                                .1
+                                .clone(),
+                            iv(key.iv.as_deref(), sequence)?,
+                        ))
+                    }
+                    _ => {
+                        cached_key = None;
+                        None
+                    }
+                };
+                let uri = base.join(&segment.uri)?.to_string();
+                let headers = videodock_media::scoped_headers(&format.headers, &format.url, &uri)?;
+                pending.push(async move {
+                    let part = folder.join(format!("segment-{sequence}.part"));
+                    if range.is_some() {
+                        let data = bytes(
                             client,
-                            key_url.as_str(),
+                            &uri,
                             &headers,
-                            16,
-                            None,
+                            256 * 1024 * 1024,
+                            range,
                             cancel,
                             &format.cookies,
                         )
                         .await?;
-                        let decrypted = folder.join(format!("segment-{sequence}.decrypted.part"));
-                        decrypt(
+                        limiter.wait(data.len() as u64, cancel).await?;
+                        tokio::fs::write(&part, data).await?;
+                    } else {
+                        transfer::download_with_cookies(
+                            client,
+                            &uri,
+                            &headers,
+                            &format.cookies,
                             &part,
-                            &decrypted,
-                            &key_bytes,
-                            &iv(key.iv.as_deref(), sequence)?,
+                            cancel,
+                            limiter,
+                            Arc::new(|_| {}),
                         )
                         .await?;
-                        tokio::fs::rename(decrypted, &path).await?;
                     }
-                    _ => {
+                    if let Some((key_bytes, vector)) = encryption {
+                        let decrypted = folder.join(format!("segment-{sequence}.decrypted.part"));
+                        decrypt(&part, &decrypted, &key_bytes, &vector).await?;
+                        tokio::fs::rename(decrypted, &path).await?;
+                        tokio::fs::remove_file(part).await?;
+                    } else {
                         tokio::fs::rename(&part, &path).await?;
                     }
-                }
-            } else if let Some(range) = &segment.byte_range {
-                previous_range_end = range
-                    .offset
-                    .unwrap_or(previous_range_end)
-                    .checked_add(range.length)
-                    .context("Диапазон HLS переполнен")?;
+                    Ok::<_, anyhow::Error>(tokio::fs::metadata(&path).await?.len())
+                });
             }
-            downloaded += tokio::fs::metadata(&path).await?.len();
-            paths.push(path);
+            // Paths are recorded in playlist order, regardless of completion order.
+            if pending.is_empty() && !playlist.end_list {
+                continue;
+            }
+            let mut pending = pending.into_iter();
+            let (a, b, c) = tokio::try_join!(
+                segment_size(pending.next()),
+                segment_size(pending.next()),
+                segment_size(pending.next())
+            )?;
+            downloaded += a + b + c;
+            let completed = batch * width + segments.len();
             on_progress(Progress {
                 downloaded,
                 total: if playlist.end_list {
-                    Some(downloaded.saturating_mul(total_segments as u64) / (index as u64 + 1))
+                    Some(downloaded.saturating_mul(total_segments as u64) / completed as u64)
                 } else {
                     None
                 },

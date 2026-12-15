@@ -7,6 +7,7 @@ import android.app.*;
 import android.content.*;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.*;
@@ -416,6 +417,32 @@ public class Main extends Activity {
         visible.sort(Comparator.comparing(j -> j.state.equals("done")));
         adapter.notifyDataSetChanged();
     }
+    static boolean dark(Bitmap image) {
+        if (image.getConfig() == Bitmap.Config.HARDWARE)
+            return false;
+        for (int y = 1; y < 8; y++)
+            for (int x = 1; x < 8; x++) {
+                int pixel = image.getPixel(x * image.getWidth() / 8, y * image.getHeight() / 8);
+                if (Color.red(pixel) > 20 || Color.green(pixel) > 20 || Color.blue(pixel) > 20)
+                    return false;
+            }
+        return true;
+    }
+    Bitmap thumbnail(Uri uri, long seconds) throws IOException {
+        Bitmap cover = getContentResolver().loadThumbnail(uri, new android.util.Size(320, 180), null);
+        if (seconds < 1 || !dark(cover))
+            return cover;
+        // MediaStore can use the opening black frame. Try a later keyframe off the UI thread.
+        MediaMetadataRetriever reader = new MediaMetadataRetriever();
+        try {
+            reader.setDataSource(this, uri);
+            Bitmap frame = reader.getScaledFrameAtTime(seconds * 1000000L / 3,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180);
+            return frame != null && !dark(frame) ? frame : null;
+        } finally {
+            reader.release();
+        }
+    }
     View item(Job j) {
         LinearLayout row = panel(true);
         row.setPadding(px(16), px(14), px(4), px(14));
@@ -438,8 +465,10 @@ public class Main extends Activity {
             } else if (!thumbs.isShutdown() && requested.add(j.uri))
                 thumbs.execute(() -> {
                     try {
-                        Bitmap bitmap = getContentResolver().loadThumbnail(
-                            Uri.parse(j.uri), new android.util.Size(320, 180), null);
+                        Bitmap bitmap = thumbnail(Uri.parse(j.uri),
+                            "video".equals(sel.optString("media_type")) ? j.seconds : 0);
+                        if (bitmap == null)
+                            return;
                         runOnUiThread(() -> {
                             cache.put(j.uri, bitmap);
                             requested.remove(j.uri);

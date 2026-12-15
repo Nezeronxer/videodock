@@ -2,9 +2,11 @@ package app.videodock.tests;
 
 import android.app.Instrumentation;
 import android.os.Bundle;
+import android.os.SystemClock;
 import java.io.*;
 import java.nio.file.Files;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.*;
 
 public class CatalogTest extends Instrumentation {
@@ -33,7 +35,10 @@ public class CatalogTest extends Instrumentation {
         }
     }
     void check(String[] row) {
-        String status = "FAIL";
+        long started = SystemClock.elapsedRealtime();
+        String status = "FAIL no result";
+        long received = 0;
+        AtomicBoolean timeout = new AtomicBoolean();
         File work = null;
         java.lang.Process child = null;
         try {
@@ -56,11 +61,15 @@ public class CatalogTest extends Instrumentation {
             child.getOutputStream().flush();
             java.lang.Process proc = child;
             ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
-            timer.schedule(() -> proc.destroyForcibly(), youtube ? 420 : 150, TimeUnit.SECONDS);
+            timer.schedule(() -> {
+                timeout.set(true);
+                proc.destroyForcibly();
+            }, youtube ? 420 : 150, TimeUnit.SECONDS);
             try (BufferedReader in = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
                 String line;
                 while ((line = in.readLine()) != null) {
                     JSONObject result = new JSONObject(line);
+                    received = Math.max(received, result.optLong("bytes"));
                     if (result.has("error"))
                         status = "FAIL "
                             + result.getString("error").split("\n")[0].replaceAll("https?://\\S+", "[url]");
@@ -79,20 +88,23 @@ public class CatalogTest extends Instrumentation {
                         status = (ok ? "PASS " : "PARTIAL ") + size + " " + duration + " " + tracks;
                     }
                 }
+                if (child.waitFor() != 0 && !status.startsWith("FAIL"))
+                    status = "FAIL worker exit";
             } finally {
                 timer.shutdownNow();
             }
-            if (child.waitFor() != 0 && !status.startsWith("FAIL"))
-                status = "FAIL worker exit";
         } catch (Exception e) {
             status = "FAIL " + e.getClass().getSimpleName();
         } finally {
+            long elapsed = SystemClock.elapsedRealtime() - started;
+            if (timeout.get())
+                status = "FAIL timeout bytes=" + received;
             if (child != null)
                 child.destroy();
             if (work != null)
                 clear(work);
             Bundle out = new Bundle();
-            out.putString("sample", row[0] + " " + status);
+            out.putString("sample", row[0] + " " + status + " elapsed_ms=" + elapsed);
             sendStatus(0, out);
         }
     }

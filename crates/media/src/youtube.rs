@@ -543,6 +543,9 @@ fn mobile_unavailable(reason: rustypipe::error::UnavailabilityReason) -> &'stati
 fn pipe_error(error: PipeError) -> anyhow::Error {
     let message = match error {
         PipeError::Auth(_) => "YouTube: обновите вход в аккаунт",
+        #[cfg(target_os = "android")]
+        PipeError::HttpStatus(403, _) => "YouTube отклонил запрос (HTTP 403). Повторите позже.",
+        #[cfg(not(target_os = "android"))]
         PipeError::HttpStatus(403, _) => {
             "YouTube отклонил запрос. Повторите загрузку. Если видео открывается только через VPN или прокси, выберите это подключение в настройках VideoDock."
         }

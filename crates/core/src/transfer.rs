@@ -314,15 +314,11 @@ pub async fn download_with_cookies(
                 "Сервер превысил запрошенный диапазон"
             );
             response_end = Some(end.checked_add(1).context("Слишком большой диапазон")?);
-            let total = total.parse::<u64>().ok();
-            ensure!(
-                total.is_none_or(|total| end < total),
-                "Неверный размер Content-Range"
-            );
-            ensure!(
-                !chunked || total.is_some(),
-                "Сервер не сообщил полный размер медиапотока"
-            );
+            let total = total
+                .parse::<u64>()
+                .context("Сервер не сообщил полный размер медиапотока")?;
+            ensure!(end < total, "Неверный размер Content-Range");
+            let total = Some(total);
             ensure!(
                 confirmed_total.is_none_or(|previous| total == Some(previous)),
                 "Сервер изменил размер частичного файла"
@@ -385,7 +381,7 @@ pub async fn download_with_cookies(
         file.flush().await?;
         if interrupted {
             ensure!(
-                offset > 0 && total.is_some() && body_retries < 3,
+                (offset == 0 || total.is_some()) && body_retries < 3,
                 "Поток медиа прерван"
             );
             body_retries += 1;
@@ -407,10 +403,8 @@ pub async fn download_with_cookies(
             speed: offset.saturating_sub(original) as f64
                 / started.elapsed().as_secs_f64().max(0.001),
         });
-        if chunked
-            && status == StatusCode::PARTIAL_CONTENT
-            && total.is_some_and(|total| offset < total)
-        {
+        // Some servers cap even open-ended resume requests at a single fragment.
+        if status == StatusCode::PARTIAL_CONTENT && total.is_some_and(|total| offset < total) {
             full_size = total;
             confirmed_total = total;
             saved_etag = etag;

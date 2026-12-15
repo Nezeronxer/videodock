@@ -139,7 +139,9 @@ impl Catalog {
         {
             return self.likee(&url, auth).await;
         }
-        if host == "tv.naver.com" || host == "tv.naver.tv" || host == "m.tv.naver.com" {
+        if matches!(host, "tv.naver.com" | "tv.naver.tv" | "m.tv.naver.com")
+            || naver_clip_id(&url).is_some()
+        {
             return self.naver(&url, auth).await;
         }
         let mut response = self.source_get(&url, &url, auth).await?;
@@ -169,11 +171,18 @@ impl Catalog {
         }
         if direct_extension(&final_url) {
             let size = response.content_length();
-            let sample = response
-                .chunk()
-                .await
-                .map_err(|_| anyhow!("Не удалось проверить прямую медиассылку"))?
-                .ok_or_else(|| anyhow!("Прямая медиассылка вернула пустой ответ"))?;
+            // A network chunk can end in the middle of the file signature.
+            let mut sample = Vec::new();
+            while sample.len() < 4096 && !media_signature(&sample) {
+                let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| anyhow!("Не удалось проверить прямую медиассылку"))?
+                else {
+                    break;
+                };
+                sample.extend_from_slice(&chunk[..chunk.len().min(4096 - sample.len())]);
+            }
             ensure!(
                 media_signature(&sample),
                 "Прямая ссылка не вернула узнаваемый медиаконтейнер или манифест"
@@ -275,20 +284,39 @@ impl Catalog {
             if same_origin(&current, origin) && !auth.cookie_header.is_empty() {
                 request = request.header(reqwest::header::COOKIE, &auth.cookie_header);
             }
-            // Retry anonymous Android GETs once on transport errors, never on an HTTP refusal.
+            // Retry anonymous Android GETs once on transient errors, never on an access denial.
             #[cfg(target_os = "android")]
-            let retry = auth.cookie_header.is_empty().then(|| request.try_clone()).flatten();
+            let retry = auth
+                .cookie_header
+                .is_empty()
+                .then(|| request.try_clone())
+                .flatten();
             let response = request.send().await;
             #[cfg(target_os = "android")]
             let response = match (response, retry) {
+                (Ok(r), Some(next))
+                    if matches!(r.status().as_u16(), 500 | 502 | 503 | 504)
+                        && !r.headers().contains_key(reqwest::header::RETRY_AFTER) =>
+                {
+                    drop(r);
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    next.send().await
+                }
                 (Err(e), Some(next)) if e.is_timeout() || e.is_connect() || e.is_request() => {
                     tokio::time::sleep(Duration::from_millis(600)).await;
                     next.send().await
                 }
                 (result, _) => result,
             };
-            let response = response
-                .map_err(|_| anyhow!("Не удалось открыть страницу: проверьте сеть и прокси"))?;
+            let response = response.map_err(|_| {
+                #[cfg(target_os = "android")]
+                if domain(current.host_str().unwrap_or_default(), "tiktok.com") {
+                    return anyhow!(
+                        "Не удалось подключиться к TikTok. Проверьте доступность сайта в этой сети."
+                    );
+                }
+                anyhow!("Не удалось открыть страницу: проверьте сеть и прокси")
+            })?;
             if response.status().is_redirection() {
                 let location = response
                     .headers()
@@ -3384,6 +3412,10 @@ impl Catalog {
         let response = self.source_get(url, url, auth).await?;
         let origin = response.url().clone();
         let page = body(response).await?;
+        ensure!(
+            origin.path().trim_end_matches('/') != "/notfound",
+            "Likee: видео не найдено"
+        );
         let id = capture(origin.path(), r"/(?:video/)?([0-9]{8,})(?:/)?$");
         if let Some(id) = id {
             let response = self
@@ -3399,12 +3431,28 @@ impl Catalog {
             return finish(generic);
         }
         bail!(
-            "Likee: профиль или ссылка не предоставили публичный post id; профильная пагинация требует отдельной проверки API"
+            "Likee: не удалось найти ролик. Укажите прямую ссылку на видео."
         )
     }
     async fn naver(&self, url: &Url, auth: &Auth) -> Result<Media> {
-        let page = body(self.source_get(url, url, auth).await?).await?;
-        let (video_id,key)=naver_ticket(&page).ok_or_else(||anyhow!("NaverTV: публичный playback ticket не найден; новая Clip-схема или вход требуют отдельной поддержки"))?;
+        let response = self.source_get(url, url, auth).await?;
+        if let Some(id) = naver_clip_id(response.url()) {
+            drop(response);
+            let endpoint = api_url(
+                "https://api-videohub.naver.com/shortformhub/feeds/v9/card",
+                &[
+                    ("seedMediaId", &id),
+                    ("serviceType", "NTV"),
+                    ("recType", "AIRS"),
+                    ("seedType", "SPECIFIC"),
+                    ("mediaType", "VOD"),
+                ],
+            )?;
+            return parse_naver_clip(url, &id, &self.get_json(endpoint).await?);
+        }
+        let page = body(response).await?;
+        let (video_id, key) = naver_ticket(&page)
+            .ok_or_else(|| anyhow!("NaverTV не предоставил данные для воспроизведения"))?;
         ensure!(
             video_id.chars().all(|ch| ch.is_ascii_alphanumeric()),
             "NaverTV: неверный video id"
@@ -3549,6 +3597,101 @@ fn parse_likee(origin: &Url, data: &Value, html: &str) -> Result<Media> {
     )?);
     finish(media)
 }
+fn naver_clip_id(url: &Url) -> Option<String> {
+    if url.host_str() != Some("m.naver.com")
+        || !matches!(
+            url.path().trim_end_matches('/'),
+            "/shorts" | "/shorts/oembed"
+        )
+        || !url
+            .query_pairs()
+            .any(|(k, v)| k == "serviceType" && v == "NTV")
+    {
+        return None;
+    }
+    url.query_pairs().find_map(|(k, v)| {
+        (k == "seedMediaId" && v.len() == 36 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+            .then(|| v.into_owned())
+    })
+}
+
+fn parse_naver_clip(origin: &Url, id: &str, data: &Value) -> Result<Media> {
+    let clip = &data["card"]["content"];
+    ensure!(
+        clip["mediaId"] == id && clip["serviceType"] == "NTV",
+        "NaverTV вернул другой клип"
+    );
+    ensure!(
+        clip["vod"]["playable"] == true && clip.get("error").is_none_or(Value::is_null),
+        "NaverTV: клип недоступен"
+    );
+    if let Some(requested) = origin
+        .path()
+        .strip_prefix("/v/")
+        .map(|v| v.trim_end_matches('/'))
+    {
+        ensure!(clip["contentId"] == requested, "NaverTV вернул другой клип");
+    }
+    if let Some(requested) = naver_clip_id(origin) {
+        ensure!(id == requested, "NaverTV вернул другой клип");
+    }
+    let mpd = &clip["vod"]["playback"]["MPD"][0];
+    ensure!(
+        mpd["@nvod:videoId"] == id
+            && mpd["@type"] == "static"
+            && mpd.get("ContentProtection").is_none()
+            && mpd["Period"][0].get("ContentProtection").is_none()
+            && mpd["Period"].as_array().is_some_and(|v| v.len() == 1),
+        "NaverTV: неподдерживаемый формат клипа"
+    );
+    let mut media = base_media(origin);
+    media.id = id.into();
+    media.title = text(clip, "title");
+    media.duration = duration(&mpd["@mediaPresentationDuration"]);
+    for set in mpd["Period"][0]["AdaptationSet"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if set["@mimeType"] != "video/mp4" || set.get("ContentProtection").is_some() {
+            continue;
+        }
+        for item in set["Representation"].as_array().into_iter().flatten() {
+            if item.get("ContentProtection").is_some() || item.get("SegmentTemplate").is_some() {
+                continue;
+            }
+            let Some(url) = item["BaseURL"][0].as_str() else {
+                continue;
+            };
+            let Some((video, audio)) = item["@codecs"].as_str().and_then(|c| c.split_once(','))
+            else {
+                continue;
+            };
+            if !url.starts_with("https://") || !audio.trim().starts_with("mp4a") {
+                continue;
+            }
+            let mut f = format(
+                origin,
+                &format!("clip-{}", media.formats.len()),
+                url,
+                "video/mp4",
+                false,
+            )?;
+            // Use the bounded range downloader for large Clip responses on mobile networks.
+            #[cfg(target_os = "android")]
+            f.headers.insert("Range".into(), "bytes=0-".into());
+            f.width = uint(&item["@width"]).and_then(|v| v.try_into().ok());
+            f.height = uint(&item["@height"]).and_then(|v| v.try_into().ok());
+            f.fps = number(&item["@frameRate"]);
+            f.bitrate = uint(&item["@bandwidth"]);
+            f.video_codec = Some(video.trim().into());
+            f.audio_codec = Some(audio.trim().into());
+            media.formats.push(f);
+        }
+    }
+    finish(media)
+}
+
 fn naver_ticket(html: &str) -> Option<(String, String)> {
     let video_id = capture(
         html,
@@ -4670,6 +4813,45 @@ mod tests {
         assert!(parse_likee(&origin("likee.video"), &json!({"code":40004}), "").is_err());
     }
     #[test]
+    fn naver_clip_requires_the_requested_public_video() {
+        let id = "13777575B2AB6DB852D80298BD90FA246E42";
+        let url = Url::parse(&format!(
+            "https://m.naver.com/shorts/?seedMediaId={id}&serviceType=NTV"
+        ))
+        .unwrap();
+        assert_eq!(naver_clip_id(&url).as_deref(), Some(id));
+        assert!(
+            naver_clip_id(
+                &Url::parse("https://m.naver.com/shorts/?seedMediaId=bad&serviceType=NTV").unwrap()
+            )
+            .is_none()
+        );
+        let mut data = json!({"card":{"content":{"serviceType":"NTV","mediaId":id,"vod":{
+        "playable":true,"playback":{"MPD":[{"@nvod:videoId":id,"@type":"static",
+        "@mediaPresentationDuration":"PT4M13.483S","Period":[{"AdaptationSet":[
+            {"@mimeType":"video/mp4","Representation":[{"@codecs":"avc1,mp4a.40.2",
+            "@height":"720","BaseURL":["https://example.org/movie.mp4"]}]}
+        ]}]}]}}}}});
+        let media = parse_naver_clip(&url, id, &data).unwrap();
+        assert_eq!(media.formats[0].height, Some(720));
+        assert_eq!(media.duration, Some(253.483));
+        assert!(parse_naver_clip(&url, "other", &data).is_err());
+        assert!(
+            parse_naver_clip(
+                &Url::parse("https://tv.naver.com/v/123").unwrap(),
+                id,
+                &data
+            )
+            .is_err()
+        );
+        data["card"]["content"]["vod"]["playback"]["MPD"][0]["Period"][0]["ContentProtection"] =
+            json!([{}]);
+        assert!(parse_naver_clip(&url, id, &data).is_err());
+        data["card"]["content"]["vod"]["playable"] = json!(false);
+        assert!(parse_naver_clip(&url, id, &data).is_err());
+    }
+
+    #[test]
     fn naver_legacy_ticket_and_vod() {
         assert_eq!(
             naver_ticket(r#"{"videoId":"ABCD","inKey":"fixture-key"}"#),
@@ -4908,6 +5090,23 @@ mod delivery_tests {
         );
         assert!(issued_cookie(&url, &headers, "tt_chain_token", "tiktok.com").is_none());
     }
+    #[tokio::test]
+    async fn direct_mp4_header_can_span_http_chunks() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/test.mp4", listener.local_addr().unwrap());
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n\0\0\0\x18\r\n8\r\nftypisom\r\n0\r\n\r\n").await.unwrap();
+        };
+        let catalog = Catalog::new(None).unwrap();
+        let auth = Auth::default();
+        let (_, result) = tokio::join!(server, catalog.inspect(&url, &auth));
+        assert_eq!(result.unwrap().formats[0].url, url);
+    }
+
     #[test]
     fn binary_media_sniff_does_not_accept_html_or_webp() {
         assert!(media_signature(b"\0\0\0\x18ftypisom"));
