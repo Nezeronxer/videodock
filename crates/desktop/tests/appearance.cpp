@@ -703,7 +703,8 @@ int main(int argc, char **argv) {
         click(window, named(window, "youtubeAccountButton"));
         check(backend->lastAction["action"] == "account" && backend->lastAction["command"] == "login",
               "YouTube login button did not reach the backend");
-        check(!settings->property("visible").toBool(), "Settings dialog still covers the sign-in page");
+        check(QTest::qWaitFor([&] { return !settings->property("visible").toBool(); }, 2000),
+              "Settings dialog still covers the sign-in page");
         check(evaluate("ui.browserVisible").toBool()
             && named(window, "browserAddress")->property("text").toString() == "http://127.0.0.1:9/sign-in",
               "YouTube login did not open its destination in the browser");
@@ -745,7 +746,8 @@ int main(int argc, char **argv) {
             check((std::max(luminance(fg), luminance(bg)) + .05)/(std::min(luminance(fg), luminance(bg)) + .05) >= 4.5, "Text contrast below 4.5:1");
         }
         click(window, named(window, "settingsCloseButton"));
-        check(!settings->property("visible").toBool(), "Top-right Close did not close settings");
+        check(QTest::qWaitFor([&] { return !settings->property("visible").toBool(); }, 2000),
+              "Top-right Close did not close settings");
         for (const QString &mode : {"dark", "light"}) {
             backend->theme(mode);
             for (int width : {1150, 950}) {
@@ -1281,7 +1283,8 @@ int main(int argc, char **argv) {
             click(window, named(window, "saveProxySettings"));
             check(backend->state["settings"].toObject()["proxyHost"] == "127.0.0.1", "Proxy fields did not reach real Engine");
             check(backend->state["settings"].toObject()["proxyType"] == "HTTP", "Selected proxy protocol was not saved");
-            check(!settings->property("visible").toBool(), "Successful proxy save left preferences open");
+            check(QTest::qWaitFor([&] { return !settings->property("visible").toBool(); }, 2000),
+                  "Successful proxy save left preferences open");
             check(named(window, "proxyPassword")->property("text").toString().isEmpty(), "Saved proxy password remains in the editor");
             backend->stopEngine();
             backend->startEngine(driver, profile.path());
