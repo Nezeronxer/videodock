@@ -129,6 +129,9 @@ def disk_image(app, image, team):
             run(CODESIGN, '--verify', '--deep', '--strict', '-R',
                 '=identifier "com.nezeronxer.videodock" and certificate leaf = H"3ffd8c9fcb44cd392aa2e22f98db38e1b4256a3c"', installed)
         run('/usr/bin/cmp', app / 'Contents/MacOS/VideoDock', installed / 'Contents/MacOS/VideoDock')
+        check = Path(__file__).resolve().parents[2] / 'crates/desktop/tests/check-client-launch.py'
+        run('/usr/bin/env', 'PATH=/usr/bin:/bin:/usr/sbin:/sbin', '/usr/bin/python3',
+            check, installed / 'Contents/MacOS/VideoDock')
 
 
 def package(app, output, team):

@@ -516,9 +516,10 @@ mod input_links {
             let error = pipe_error(failure).to_string();
             assert!(!error.contains("войдите") && !error.contains("private-fixture"));
         }
-        assert!(unavailable_message(IpBan).contains("сетевого адреса"));
+        assert!(unavailable_message(IpBan).contains("встроенный браузер"));
         for reason in [IpBan, Captcha, LoginRequired, Private, AgeRestricted] {
             assert!(unavailable_message(reason).contains("аккаунт"));
+            assert!(unavailable_message(reason).chars().count() <= 95);
         }
         assert!(!unavailable_message(Geoblocked).contains("аккаунт"));
         assert!(unavailable_message(Private).contains("закрытое"));
@@ -558,8 +559,8 @@ fn retry_public_player(error: &PipeError) -> bool {
 fn unavailable_message(reason: rustypipe::error::UnavailabilityReason) -> &'static str {
     use rustypipe::error::UnavailabilityReason::*;
     match reason {
-        IpBan | Captcha => "YouTube требует подтверждения для этого сетевого адреса. Для скачивания некоторых видео нужен вход в аккаунт YouTube во встроенном браузере.",
-        LoginRequired => "Для скачивания этого видео нужен вход в аккаунт YouTube во встроенном браузере VideoDock.",
+        IpBan | Captcha => "YouTube может потребовать вход в аккаунт. Откройте встроенный браузер.",
+        LoginRequired => "Для скачивания нужен вход в аккаунт YouTube во встроенном браузере.",
         VpnBan => "YouTube отклонил это VPN-подключение.",
         Geoblocked => "YouTube: видео недоступно в этом регионе.",
         AgeRestricted => "YouTube: для подтверждения возраста нужен вход в аккаунт во встроенном браузере.",
