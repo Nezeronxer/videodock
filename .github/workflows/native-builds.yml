@@ -7,7 +7,7 @@ on:
         description: Platform to verify
         type: choice
         default: all
-        options: [all, native, linux, flatpak, flatpak-verify, macos, macos-release, windows, audit, publish]
+        options: [all, native, linux, flatpak, flatpak-verify, macos, macos-release, windows, windows-verify, audit, publish]
       release_tag:
         description: Stable release tag (publish only)
         type: string
@@ -39,6 +39,69 @@ env:
   CMAKE_BUILD_PARALLEL_LEVEL: 2
 
 jobs:
+  windows-verify:
+    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'windows-verify' && github.actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the verified Windows Setup for this source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.windows_run }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import importlib.util, os, pathlib, tomllib
+          spec = importlib.util.spec_from_file_location('publisher', 'scripts/rust/publish-release.py')
+          p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+          repo, number = os.environ['GITHUB_REPOSITORY'], os.environ['SOURCE_RUN']
+          p.validate_producer(repo, number, os.environ['GITHUB_SHA'], 'windows')
+          run = p.api(f'repos/{repo}/actions/runs/{number}')
+          p.require(run['event'] == 'workflow_dispatch' and run['actor']['login'].lower() == repo.split('/')[0].lower(), 'Unexpected producer')
+          version = tomllib.loads(pathlib.Path('Cargo.toml').read_text())['workspace']['package']['version']
+          p.collect(repo, number, 'VideoDock-windows-x64', pathlib.Path(os.environ['RUNNER_TEMP']),
+                    {f'VideoDock-{version}-windows-x64-Setup.exe'})
+          PY
+      - name: Install Setup.exe and launch the installed application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-Item "$env:RUNNER_TEMP/VideoDock-windows-x64/*-Setup.exe"
+          $app = Join-Path $env:LOCALAPPDATA 'Programs/VideoDock/VideoDock.exe'
+          if (Test-Path $app) { throw 'Expected a clean Windows runner' }
+          $install = Start-Process -FilePath $setup.FullName -ArgumentList '/SP-','/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES','/LANG=russian' -Wait -PassThru
+          if ($install.ExitCode -ne 0 -or !(Test-Path $app -PathType Leaf)) { throw 'Setup did not install VideoDock' }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'VideoDock.lnk'
+          if (!(Test-Path $shortcut)) { throw 'Missing Start Menu shortcut' }
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+          if ((Resolve-Path $link.TargetPath).Path -ne (Resolve-Path $app).Path) { throw 'Unexpected shortcut target' }
+          $python = (Get-Command python).Source
+          $env:VIDEODOCK_DATA_DIR = "$env:RUNNER_TEMP/test-profile"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & $python crates/desktop/tests/check-client-launch.py $app
+          if ($LASTEXITCODE -ne 0) { throw 'Installed version check failed' }
+          $gui = Start-Process -FilePath $app -PassThru
+          try {
+            for ($i=0; $i -lt 60; $i++) {
+              $gui.Refresh()
+              if ($gui.HasExited) { throw 'Installed VideoDock exited during startup' }
+              if ($gui.MainWindowHandle -ne 0 -and $gui.MainWindowTitle -match 'VideoDock') { break }
+              Start-Sleep -Seconds 1
+            }
+            if ($gui.MainWindowHandle -eq 0 -or $gui.MainWindowTitle -notmatch 'VideoDock') { throw 'No VideoDock window' }
+            Write-Output "Installed and started: $($gui.MainWindowTitle)"
+            Get-FileHash -Algorithm SHA256 $setup.FullName | Format-List
+          } finally {
+            if (!$gui.HasExited) { [void]$gui.CloseMainWindow(); [void]$gui.WaitForExit(15000) }
+          }
+
   flatpak-verify:
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'flatpak-verify' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
