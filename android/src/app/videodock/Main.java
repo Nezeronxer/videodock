@@ -325,14 +325,24 @@ public class Main extends Activity {
                 .show();
             return true;
         });
-        pop.getMenu().add("Продолжить все").setOnMenuItemClickListener(x -> {
-            for (Job j : jobs)
-                if (j.state.equals("paused"))
+        queueAction(pop, "paused", "Продолжить все");
+        queueAction(pop, "error", "Повторить неудачные");
+        pop.show();
+    }
+    void queueAction(PopupMenu pop, String state, String label) {
+        ArrayList<Job> batch = new ArrayList<>();
+        for (Job j : jobs)
+            if (state.equals(j.state))
+                batch.add(j);
+        if (batch.isEmpty())
+            return;
+        pop.getMenu().add(label + " (" + batch.size() + ")").setOnMenuItemClickListener(x -> {
+            for (Job j : batch)
+                if (state.equals(j.state))
                     j.state = "queue";
             start();
             return true;
         });
-        pop.show();
     }
     void choices(LinearLayout parent, String name, String[] values, int selected,
         java.util.function.IntConsumer apply) {

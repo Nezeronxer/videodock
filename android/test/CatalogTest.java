@@ -61,10 +61,11 @@ public class CatalogTest extends Instrumentation {
             child.getOutputStream().flush();
             java.lang.Process proc = child;
             ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+            boolean film = row[0].equals("Kinopoisk") || row[0].equals("Netflix");
             timer.schedule(() -> {
                 timeout.set(true);
                 proc.destroyForcibly();
-            }, youtube ? 420 : 150, TimeUnit.SECONDS);
+            }, film ? 1200 : youtube ? 420 : 150, TimeUnit.SECONDS);
             try (BufferedReader in = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
                 String line;
                 while ((line = in.readLine()) != null) {

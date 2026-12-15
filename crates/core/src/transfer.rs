@@ -68,6 +68,15 @@ impl Limiter {
     }
 }
 
+// Each async file operation schedules blocking work. Batch large local media copies.
+pub(crate) async fn copy_file(
+    input: tokio::fs::File,
+    output: &mut tokio::fs::File,
+) -> std::io::Result<u64> {
+    let mut reader = tokio::io::BufReader::with_capacity(512 * 1024, input);
+    tokio::io::copy_buf(&mut reader, output).await
+}
+
 pub async fn get_response(
     client: &Client,
     url: &str,

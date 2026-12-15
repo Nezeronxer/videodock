@@ -200,9 +200,9 @@ pub(crate) async fn publish(source: &Path, destination: &Path) -> Result<()> {
             .parent()
             .context("Не указан каталог назначения")?,
     )?;
-    let mut input = tokio::fs::File::open(source).await?;
+    let input = tokio::fs::File::open(source).await?;
     let mut output = tokio::fs::File::from_std(temp.reopen()?);
-    tokio::io::copy(&mut input, &mut output).await?;
+    transfer::copy_file(input, &mut output).await?;
     output.flush().await?;
     output.sync_all().await?;
     drop(output);
@@ -232,9 +232,9 @@ pub(crate) async fn publish(source: &Path, destination: &Path) -> Result<()> {
                 path: destination.to_path_buf(),
                 committed: false,
             };
-            let mut input = tokio::fs::File::from_std(temp.reopen()?);
+            let input = tokio::fs::File::from_std(temp.reopen()?);
             let mut output = tokio::fs::File::from_std(output);
-            tokio::io::copy(&mut input, &mut output).await?;
+            transfer::copy_file(input, &mut output).await?;
             output.flush().await?;
             output.sync_all().await?;
             guard.committed = true;
@@ -1060,6 +1060,17 @@ mod tests {
             assert!(!result.is_empty());
         }
     }
+    #[tokio::test]
+    async fn publishing_preserves_the_last_partial_buffer() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("staging");
+        let target = folder.path().join("result");
+        let bytes: Vec<u8> = (0..(2 * 1024 * 1024 + 37)).map(|n| (n % 251) as u8).collect();
+        tokio::fs::write(&source, &bytes).await.unwrap();
+        publish(&source, &target).await.unwrap();
+        assert_eq!(tokio::fs::read(target).await.unwrap(), bytes);
+    }
+
     #[tokio::test]
     async fn concurrent_publish_never_replaces_another_complete_file() {
         let folder = tempfile::tempdir().unwrap();

@@ -523,8 +523,12 @@ pub async fn download_hls(
         .open(&output)
         .await?;
     for path in paths {
-        let mut input = File::open(path).await?;
-        tokio::io::copy(&mut input, &mut file).await?;
+        let input = File::open(path).await?;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("Загрузка приостановлена"),
+            result = transfer::copy_file(input, &mut file) => { result?; }
+        }
     }
     file.flush().await?;
     Ok(output)
