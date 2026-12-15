@@ -370,7 +370,7 @@ def main():
             require(asset.get('digest') == expected, 'Uploaded asset checksum mismatch')
         check_tag(repo, tag, source)
         gh('release', 'edit', tag, '--repo', repo, '--draft=false', '--prerelease=false', '--latest')
-        print(f'Published {repo} {tag}: six packages, manifest and verified checksums')
+        print(f'Published {repo} {tag}: five packages, manifest and verified checksums')
 
 
 if __name__ == '__main__':
