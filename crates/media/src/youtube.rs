@@ -133,7 +133,7 @@ impl YouTube {
                         }
                     };
                     match fetch().await {
-                        Err(PipeError::Http(_)) => {
+                        Err(PipeError::Http(_) | PipeError::HttpStatus(502..=504, _)) => {
                             tokio::time::sleep(Duration::from_secs(1)).await;
                             fetch().await
                         }
@@ -547,8 +547,9 @@ mod input_links {
 fn mobile_unavailable(reason: rustypipe::error::UnavailabilityReason) -> &'static str {
     use rustypipe::error::UnavailabilityReason::*;
     match reason {
-        IpBan | LoginRequired => "YouTube требует входа в аккаунт для скачивания этого видео. Проверьте аккаунт в настройках VideoDock → Google.",
-        Captcha => "YouTube просит подтвердить, что вы не робот. Может потребоваться вход в аккаунт. Проверьте аккаунт в настройках VideoDock → Google.",
+        IpBan => "YouTube ограничил доступ из этой сети. Повторите попытку позже.",
+        LoginRequired => "YouTube требует входа в аккаунт для скачивания этого видео. Проверьте аккаунт в настройках VideoDock → Google.",
+        Captcha => "YouTube требует дополнительного подтверждения. Повторите попытку позже.",
         VpnBan => "YouTube отклонил это VPN-подключение.",
         Geoblocked => "YouTube: видео недоступно в этом регионе.",
         AgeRestricted => "YouTube требует подтверждения возраста. Проверьте аккаунт в настройках VideoDock → Google.",
@@ -859,7 +860,10 @@ mod tests {
         assert!(!is_youtube_host("notyoutube.com"));
         assert!(is_youtube_host("music.youtube.com"));
         use rustypipe::error::UnavailabilityReason;
-        for reason in [UnavailabilityReason::IpBan, UnavailabilityReason::LoginRequired, UnavailabilityReason::Captcha, UnavailabilityReason::Private, UnavailabilityReason::AgeRestricted] {
+        for reason in [UnavailabilityReason::IpBan, UnavailabilityReason::Captcha] {
+            assert!(!mobile_unavailable(reason).contains("аккаунт"));
+        }
+        for reason in [UnavailabilityReason::LoginRequired, UnavailabilityReason::Private, UnavailabilityReason::AgeRestricted] {
             let message = mobile_unavailable(reason);
             assert!(message.contains("аккаунт") && message.ends_with("Проверьте аккаунт в настройках VideoDock → Google."));
         }

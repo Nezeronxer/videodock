@@ -461,12 +461,11 @@ fn map_player_fields(
         )));
     }
     // TVHTML5 may supply a playable combined MP4 plus SABR-only track metadata.
-    if !is_live && !streaming_data.adaptive_formats.c.is_empty()
-        && streaming_data.adaptive_formats.c.iter().all(|f| f.url.is_none() && f.signature_cipher.is_none())
-    {
-        if streaming_data.formats.c.iter().any(|f| f.url.is_some() || f.signature_cipher.is_some()) {
-            streaming_data.adaptive_formats.c.clear();
-        } else {
+    if !is_live && !streaming_data.adaptive_formats.c.is_empty() {
+        streaming_data.adaptive_formats.c.retain(|f| f.url.is_some() || f.signature_cipher.is_some());
+        if streaming_data.adaptive_formats.c.is_empty()
+            && streaming_data.formats.c.iter().all(|f| f.url.is_none() && f.signature_cipher.is_none())
+        {
             return Err(ExtractionError::Unavailable {
                 reason: UnavailabilityReason::TryAgain,
                 msg: "no adaptive stream URLs".to_owned(),

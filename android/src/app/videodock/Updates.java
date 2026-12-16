@@ -19,7 +19,7 @@ import org.json.*;
 public class Updates extends JobService {
     private static final String REPO = "Nezeronxer/videodock", ASSET = "VideoDock-Android-arm64.apk";
     private static final int JOB = 210;
-    private static final long PERIOD = 12 * 60 * 60 * 1000L;
+    private static final long PERIOD = 30 * 60 * 1000L;
     private static final AtomicBoolean busy = new AtomicBoolean();
     private static final Handler UI = new Handler(Looper.getMainLooper());
     static Main visible;
@@ -32,9 +32,10 @@ public class Updates extends JobService {
     static void schedule(Context c, boolean enable) {
         prefs(c).edit().putBoolean("auto", enable).apply();
         JobScheduler jobs = c.getSystemService(JobScheduler.class);
+        JobInfo current = jobs.getPendingJob(JOB);
         if (!enable)
             jobs.cancel(JOB);
-        else if (jobs.getPendingJob(JOB) == null)
+        else if (current == null || current.getIntervalMillis() != PERIOD)
             jobs.schedule(new JobInfo.Builder(JOB, new ComponentName(c, Updates.class))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setPeriodic(PERIOD)
@@ -134,13 +135,32 @@ public class Updates extends JobService {
             prefs(c).edit().putLong("checked", System.currentTimeMillis()).apply();
             return "Установлена актуальная версия";
         }
+        String version = selected.substring(9);
+        if (!manual) {
+            UI.post(() -> {
+                if (visible == null || !enabled(c))
+                    return;
+                long now = System.currentTimeMillis();
+                long elapsed = now - prefs(c).getLong("shownAt", 0);
+                prefs(c).edit().putLong("checked", now).apply();
+                if (version.equals(prefs(c).getString("shown", "")) && elapsed >= 0 && elapsed < 86400000L)
+                    return;
+                prefs(c).edit().putString("shown", version).putLong("shownAt", now).apply();
+                new AlertDialog.Builder(visible)
+                    .setTitle("Доступна новая версия VideoDock " + version)
+                    .setMessage("Скачать и установить обновление?")
+                    .setNegativeButton("Напомнить позже", null)
+                    .setPositiveButton("Установить", (d, i) -> check(c, true, null))
+                    .show();
+            });
+            return null;
+        }
         if (!pm.canRequestPackageInstalls()) {
             UI.post(() -> {
-                if (visible == null || (!manual && prefs(c).getBoolean("asked", false)))
+                if (visible == null)
                     return;
-                prefs(c).edit().putBoolean("asked", true).apply();
                 new AlertDialog.Builder(visible)
-                    .setTitle("Обновление VideoDock")
+                    .setTitle("Обновление VideoDock " + version)
                     .setMessage("Разрешите VideoDock устанавливать обновления из GitHub. Android может "
                                 + "попросить подтвердить установку.")
                     .setNegativeButton("Позже", null)
@@ -179,8 +199,6 @@ public class Updates extends JobService {
                 || !Arrays.equals(installed.signingInfo.getApkContentsSigners(),
                     candidate.signingInfo.getApkContentsSigners()))
                 throw new SecurityException();
-            if (!manual && !enabled(c))
-                return null;
             if (Downloads.activeNow)
                 return "Обновление отложено до завершения загрузок";
             install(c, file);
