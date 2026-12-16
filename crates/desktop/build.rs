@@ -11,6 +11,7 @@ fn main() {
         "SmartModeBar",
         "ControlPanel",
         "AppDialog",
+        "UpdateDialog",
         "SettingsDialog",
         "ManualDialog",
         "BrowserPane",

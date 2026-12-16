@@ -375,6 +375,7 @@ ApplicationWindow {
             if (!window.state.manual && manualDialog.visible)
                 manualDialog.close();
 
+            updateDialog.sync();
             var notification = window.state.notification;
             if (!window.introConsidered && window.state.onboarding_completed === false) {
                 window.introConsidered = true;
@@ -837,6 +838,11 @@ ApplicationWindow {
         onAccepted: window.setting("path", window.nativePath(selectedFolder))
     }
 
+    UpdateDialog {
+        id: updateDialog
+        app: window
+    }
+
     SettingsDialog {
         id: settingsDialog
 
@@ -1253,10 +1259,14 @@ ApplicationWindow {
 
             MenuItem {
                 text: qsTr("Check For Updates…")
-                onTriggered: window.send({
-                    "action": "app",
-                    "command": "check_updates"
-                })
+                onTriggered: {
+                    updateDialog.shownVersion = "";
+                    updateDialog.sync();
+                    window.send({
+                        "action": "app",
+                        "command": "check_updates"
+                    })
+                }
             }
         }
 

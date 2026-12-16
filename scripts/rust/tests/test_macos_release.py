@@ -37,6 +37,7 @@ class MacReleaseTests(unittest.TestCase):
                      for step in job['steps']]} for job in jobs]
         publisher.require_macos_release_steps(dmg_jobs, '0.2.14')
         publisher.require_macos_release_steps(dmg_jobs, '0.2.15')
+        publisher.require_macos_release_steps(dmg_jobs, '0.2.16')
         with self.assertRaises(RuntimeError):
             publisher.require_macos_release_steps(jobs, '0.2.6')
         jobs[1]['steps'][-2]['conclusion'] = 'failure'

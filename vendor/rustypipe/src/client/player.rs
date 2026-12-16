@@ -454,10 +454,10 @@ fn map_player_fields(
             video_details.video_id, ctx.id
         )));
     }
-    // Sometimes YouTube Desktop does not output any URLs for adaptive streams.
-    // Since this is currently rare, it is best to retry the request in this case.
+    // Metadata-only adaptive tracks can accompany a playable combined MP4.
     if !is_live
         && !streaming_data.adaptive_formats.c.is_empty()
+        && streaming_data.formats.c.iter().all(|f| f.url.is_none() && f.signature_cipher.is_none())
         && streaming_data
             .adaptive_formats
             .c
@@ -490,7 +490,9 @@ fn map_player_fields(
             ctx.session_po_token.as_ref().map(|t| t.po_token.as_str()),
         )?;
         mapper.map_streams(streaming_data.formats);
-        mapper.map_streams(streaming_data.adaptive_formats);
+        let mut adaptive = streaming_data.adaptive_formats;
+        adaptive.c.retain(|f| f.url.is_some() || f.signature_cipher.is_some());
+        mapper.map_streams(adaptive);
         let mut res = mapper.output()?;
         warnings.append(&mut res.warnings);
         res.c

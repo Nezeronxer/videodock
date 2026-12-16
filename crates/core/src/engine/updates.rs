@@ -11,7 +11,7 @@ pub(super) fn start(inner: &Arc<Inner>) -> Result<()> {
                 tokio::select! { _ = cancel.cancelled() => break, _ = tokio::time::sleep(delay) => {} }
                 let Some(inner) = weak.upgrade() else { break };
                 if lock(&inner.state)["settings"]["autoUpdate"] == true { let _ = check(&inner, false); }
-                delay = Duration::from_secs(6 * 60 * 60);
+                delay = Duration::from_secs(30 * 60);
             }
         });
     }
@@ -46,7 +46,15 @@ pub(super) fn check(inner: &Arc<Inner>, manual: bool) -> Result<()> {
         let result = tokio::select! { _ = inner.shutdown.cancelled() => { inner.updating.store(false, Ordering::SeqCst); return; }, result = result => result };
         inner.updating.store(false, Ordering::SeqCst);
         match result {
-            Ok(Some(value)) => { let _ = change(&inner, |state| { state["notice"] = json!(if value["status"] == "rejected" { "Этот пакет обновления не запустился и был отменён. VideoDock дождётся исправленного пакета." } else if value["status"] == "ready" { "Обновление загружено и проверено. Оно установится после закрытия VideoDock." } else if crate::updater::automatic_updates_supported() { "Доступна новая версия VideoDock" } else { "Доступна новая версия VideoDock. Обновите приложение вручную." }); state["update"] = value; Ok(()) }); }
+            Ok(Some(value)) => {
+                let _ = change(&inner, |state| {
+                    if value["status"] == "rejected" {
+                        state["notice"] = json!("Этот пакет обновления не запустился и был отменён. VideoDock дождётся исправленного пакета.");
+                    }
+                    state["update"] = value;
+                    Ok(())
+                });
+            }
             Ok(None) if manual => notice(&inner, "Установлена актуальная версия"),
             Err(_) => { let _ = change(&inner, |state| { state["update"] = if crate::updater::cached(&inner.directory, &previous).is_some() { previous } else { Value::Null }; if manual { state["notice"] = json!("Не удалось получить обновление. Проверьте подключение и повторите проверку."); } Ok(()) }); }
             _ => {}

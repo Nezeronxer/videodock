@@ -1603,4 +1603,43 @@ Independent implementation.</source>
         <translation>Импортировать</translation>
     </message>
 </context>
+<context>
+    <name>UpdateDialog</name>
+    <message>
+        <source>New version available</source>
+        <translation>Доступна новая версия</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Закрыть</translation>
+    </message>
+    <message>
+        <source>Downloading the update… You can keep working.</source>
+        <translation>Скачиваем обновление. Можно продолжать работу.</translation>
+    </message>
+    <message>
+        <source>The update is ready. It will install when you quit VideoDock.</source>
+        <translation>Мы скачали и проверили обновление. Для установки закройте VideoDock.</translation>
+    </message>
+    <message>
+        <source>Download the new version from the VideoDock releases page.</source>
+        <translation>Скачайте новую версию со страницы релизов VideoDock.</translation>
+    </message>
+    <message>
+        <source>What’s new</source>
+        <translation>Что нового</translation>
+    </message>
+    <message>
+        <source>Remind me later</source>
+        <translation>Напомнить позже</translation>
+    </message>
+    <message>
+        <source>Install now</source>
+        <translation>Установить</translation>
+    </message>
+    <message>
+        <source>Download</source>
+        <translation>Скачать</translation>
+    </message>
+</context>
 </TS>

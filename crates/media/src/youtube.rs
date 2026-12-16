@@ -49,6 +49,16 @@ impl std::fmt::Debug for AccountInfo {
 }
 
 
+#[derive(Debug)]
+struct TransportFailure;
+
+impl std::fmt::Display for TransportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Не удалось выполнить запрос к YouTube. Проверьте сеть и прокси.")
+    }
+}
+impl std::error::Error for TransportFailure {}
+
 pub struct YouTube {
     proxy: Option<wreq::Proxy>,
 }
@@ -94,6 +104,16 @@ impl YouTube {
     }
 
     pub async fn inspect(&self, value: &str, auth: &Auth) -> Result<Media> {
+        match self.inspect_once(value, auth).await {
+            Err(e) if e.is::<TransportFailure>() => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                self.inspect_once(value, auth).await
+            }
+            result => result,
+        }
+    }
+
+    async fn inspect_once(&self, value: &str, auth: &Auth) -> Result<Media> {
         let url = checked_video_url(value)?;
         let client = self.client(auth).await?;
         let query = query(&client, auth, value);
@@ -506,6 +526,14 @@ mod input_links {
     }
 
     #[test]
+    fn only_transport_failures_retry_with_the_same_session() {
+        assert!(pipe_error(PipeError::Http("private".into())).is::<TransportFailure>());
+        for status in [401, 403, 429, 503] {
+            assert_eq!(pipe_error(PipeError::HttpStatus(status, "private".into())).is::<TransportFailure>(), status == 503);
+        }
+    }
+
+    #[test]
     fn playback_denial_does_not_request_login_or_echo_server_data() {
         use rustypipe::error::UnavailabilityReason::*;
         for reason in [IpBan, Captcha, Private, AgeRestricted, TryAgain, Geoblocked, Unplayable] {
@@ -516,8 +544,20 @@ mod input_links {
             let error = pipe_error(failure).to_string();
             assert!(!error.contains("войдите") && !error.contains("private-fixture"));
         }
-        assert!(unavailable_message(IpBan).contains("встроенный браузер"));
-        for reason in [IpBan, Captcha, LoginRequired, Private, AgeRestricted] {
+        assert_eq!(
+            unavailable_message(IpBan),
+            "YouTube ограничил доступ из этой сети. Повторите попытку позже."
+        );
+        assert_eq!(
+            unavailable_message(Captcha),
+            "YouTube требует дополнительного подтверждения. Повторите попытку позже."
+        );
+        for reason in [IpBan, Captcha] {
+            let message = unavailable_message(reason);
+            assert!(!message.contains("аккаунт") && !message.contains("браузер"));
+            assert!(message.contains("позже"));
+        }
+        for reason in [LoginRequired, Private, AgeRestricted] {
             assert!(unavailable_message(reason).contains("аккаунт"));
             assert!(unavailable_message(reason).chars().count() <= 95);
         }
@@ -559,7 +599,8 @@ fn retry_public_player(error: &PipeError) -> bool {
 fn unavailable_message(reason: rustypipe::error::UnavailabilityReason) -> &'static str {
     use rustypipe::error::UnavailabilityReason::*;
     match reason {
-        IpBan | Captcha => "YouTube может потребовать вход в аккаунт. Откройте встроенный браузер.",
+        IpBan => "YouTube ограничил доступ из этой сети. Повторите попытку позже.",
+        Captcha => "YouTube требует дополнительного подтверждения. Повторите попытку позже.",
         LoginRequired => "Для скачивания нужен вход в аккаунт YouTube во встроенном браузере.",
         VpnBan => "YouTube отклонил это VPN-подключение.",
         Geoblocked => "YouTube: видео недоступно в этом регионе.",
@@ -591,7 +632,8 @@ fn pipe_error(error: PipeError) -> anyhow::Error {
         PipeError::Extraction(_) => {
             "YouTube изменил ответ; список или форматы не удалось получить полностью"
         }
-        PipeError::Http(_) | PipeError::HttpStatus(_, _) => {
+        PipeError::Http(_) | PipeError::HttpStatus(502..=504, _) => return TransportFailure.into(),
+        PipeError::HttpStatus(_, _) => {
             "Не удалось выполнить запрос к YouTube; проверьте сеть и прокси"
         }
         PipeError::Other(_) => "YouTube: не удалось извлечь данные",
