@@ -7,7 +7,7 @@ on:
         description: Platform to verify
         type: choice
         default: all
-        options: [all, native, linux, flatpak, flatpak-verify, macos, macos-release, windows, windows-verify, audit, publish]
+        options: [live-update, all, native, linux, flatpak, flatpak-verify, macos, macos-release, windows, windows-verify, audit, publish]
       release_tag:
         description: Stable release tag (publish only)
         type: string
@@ -922,3 +922,51 @@ jobs:
             ${{ github.workspace }}/target
             ~/.cargo/registry
           key: native-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('Cargo.lock') }}
+
+  live-update:
+    if: github.actor == github.repository_owner && inputs.platform == 'live-update'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Upgrade published 0.2.14 to 0.2.15 on exit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = "$env:RUNNER_TEMP/previous.exe"
+          $app = "$env:LOCALAPPDATA/Programs/VideoDock/VideoDock.exe"
+          if (Test-Path $app) { throw 'Expected a clean runner' }
+          Invoke-WebRequest 'https://github.com/Nezeronxer/videodock/releases/download/v0.2.14/VideoDock-0.2.14-windows-x64-Setup.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'fc405db40f06394648b22abe672722d6006cfcbf7fd4426747d84ebd6b7971d6') { throw 'Unexpected old installer' }
+          $install = Start-Process $setup -ArgumentList '/SP-','/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'Old install failed' }
+          $app = (Resolve-Path $app).Path
+          $env:VIDEODOCK_DATA_DIR = "$env:RUNNER_TEMP/upgrade-profile"
+          $env:QT_QUICK_BACKEND = 'software'
+          function Confirm-Version($expected) {
+            $actual = python -c "import subprocess,sys;print(subprocess.check_output([sys.argv[1],'--version'],timeout=30).decode().strip())" $app
+            Write-Output "Detected $actual"
+            if ($actual -ne "VideoDock $expected") { throw "Expected $expected" }
+          }
+          Confirm-Version '0.2.14'
+          $gui = Start-Process $app -PassThru
+          $package = "$env:VIDEODOCK_DATA_DIR/updates/VideoDock-0.2.15-Setup.exe"
+          for ($i=0; $i -lt 210; $i++) {
+            if ($gui.HasExited) { throw 'App stopped before download' }
+            if (Test-Path $package) { break }
+            Start-Sleep 2
+          }
+          if ((Get-FileHash $package).Hash -ne 'CB6109A5A01725DACC1CBB7471FA4AC7B75620C76A78210C746A05E35B48FD95') { throw 'Unexpected automatic download' }
+          Write-Output 'Automatic discovery, download and SHA256 passed'
+          Start-Sleep 5
+          $gui.Refresh()
+          if (!$gui.CloseMainWindow() -or !$gui.WaitForExit(30000)) { throw 'Exit failed' }
+          for ($i=0; $i -lt 120; $i++) {
+            $updated = Get-Process VideoDock -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app -and $_.Id -ne $gui.Id -and $_.MainWindowHandle -ne 0 -and $_.Responding }
+            if ($updated) { break }
+            Start-Sleep 2
+          }
+          Get-Content "$env:VIDEODOCK_DATA_DIR/updates/VideoDock-0.2.15-Setup.install.log" -ErrorAction SilentlyContinue
+          if (!$updated) { throw 'App did not restart' }
+          Confirm-Version '0.2.15'
+          Write-Output 'Automatic upgrade and responsive restart passed'
+          [void]$updated.CloseMainWindow()
