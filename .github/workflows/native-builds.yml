@@ -102,7 +102,34 @@ jobs:
             if (!$gui.HasExited) { [void]$gui.CloseMainWindow(); [void]$gui.WaitForExit(15000) }
           }
 
+  wait-for-packages:
+    if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'flatpak-verify' || inputs.platform == 'publish') && github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 230
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for package producers before running the release checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINUX: ${{ inputs.linux_run }}
+          WINDOWS: ${{ inputs.windows_run }}
+          MACOS: ${{ inputs.macos_run }}
+          VERIFY: ${{ inputs.linux_verification_run }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          runs=("$LINUX")
+          if [[ "$PLATFORM" == publish ]]; then runs+=("$VERIFY" "$WINDOWS" "$MACOS"); fi
+          for id in "${runs[@]}"; do
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
+            echo "Waiting for $id"
+            until [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status)" == completed ]]; do
+              sleep 60
+            done
+          done
+
   flatpak-verify:
+    needs: wait-for-packages
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'flatpak-verify' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -292,6 +319,7 @@ jobs:
           if-no-files-found: warn
 
   publish:
+    needs: wait-for-packages
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'publish' && github.actor == github.repository_owner
     runs-on: ubuntu-24.04
     timeout-minutes: 30
