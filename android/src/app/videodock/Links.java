@@ -96,7 +96,21 @@ public final class Links {
         }
     }
 
+    static boolean youtube(String url) {
+        try {
+            String host = new URI(url).getHost();
+            if (host == null) return false;
+            host = host.toLowerCase(java.util.Locale.ROOT);
+            return host.equals("youtube.com") || host.endsWith(".youtube.com") || host.equals("youtu.be")
+                || host.equals("youtube-nocookie.com") || host.endsWith(".youtube-nocookie.com");
+        } catch (URISyntaxException e) {
+            return false;
+        }
+    }
+
     public static void main(String[] args) {
+        assert youtube("https://m.YouTube.com/shorts/example") && youtube("https://youtu.be/example");
+        assert !youtube("https://youtube.com.example.org") && !youtube("https://youtube.com@evil.org");
         assert parse(null).isEmpty();
         assert parse(
             "Shared: https://example.com/watch?v=abc&list=xyz.\nhttps://example.com/watch?v=abc&list=xyz")

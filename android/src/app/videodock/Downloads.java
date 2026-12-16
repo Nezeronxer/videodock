@@ -204,6 +204,7 @@ public class Downloads extends Service {
                                          .redirectError(new File("/dev/null"));
             builder.environment().put("LD_LIBRARY_PATH", getApplicationInfo().nativeLibraryDir);
             builder.environment().put("TMPDIR", work.getAbsolutePath());
+            request = Google.request(this, request);
             child = builder.start();
             java.lang.Process running = child;
             running.getOutputStream().write((request + "\n").getBytes("UTF-8"));
@@ -322,10 +323,11 @@ public class Downloads extends Service {
         } else if (error != null) {
             j.state = "error";
             j.detail = error.startsWith("FFmpeg") ? "Не удалось обработать файл. Выберите другой формат."
+                : error.equals(Google.ERROR) ? error
                 : error.contains("прокси")        ? "Сервис не ответил. Проверьте подключение."
                 : error.matches("(?is).*(браузер|аккаунт|авторизац|вход в).*")
                   && !(error.startsWith("YouTube")
-                       && error.endsWith("В VideoDock для Android вход пока недоступен."))
+                       && error.endsWith("Проверьте аккаунт в настройках VideoDock → Google."))
                 ? "Материал недоступен без входа."
                 : error;
         } else

@@ -57,7 +57,8 @@ public class CatalogTest extends Instrumentation {
                                           .put("media_type", row[1].equals("mp4") ? "video" : "audio")
                                           .put("quality", youtube ? 1080 : 720)
                                           .put("container", row[1]));
-            child.getOutputStream().write((spec + "\n").getBytes("UTF-8"));
+            String request = app.videodock.Google.request(getTargetContext(), spec.toString());
+            child.getOutputStream().write((request + "\n").getBytes("UTF-8"));
             child.getOutputStream().flush();
             java.lang.Process proc = child;
             ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();

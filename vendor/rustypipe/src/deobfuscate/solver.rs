@@ -231,7 +231,30 @@ fn find_solvers(statements: &[&Statement], source: &str) -> Result<Vec<SolverCan
             solvers.push(SolverCandidate { name });
         }
     }
+    // TVHTML5 constructs the stream URL through a dispatcher with two numeric arguments.
+    if solvers.is_empty() {
+        if let Some(name) = tv_url_factory(source) {
+            solvers.push(SolverCandidate { name });
+        }
+    }
     Ok(solvers)
+}
+
+fn tv_url_factory(source: &str) -> Option<String> {
+    let call = regex::Regex::new(
+        r"\.xtags=\w+\.xtags,\w+=this\.\w+,\w+=([a-zA-Z_$][\w$]*)\((\d+),(\d+),\w+\[\d+\]\)",
+    ).unwrap();
+    let args = call.captures(source)?;
+    Some(format!("((...args)=>{}({},{},...args))", &args[1], &args[2], &args[3]))
+}
+
+#[test]
+fn tv_url_factory_reads_the_dispatch_arguments() {
+    assert_eq!(
+        tv_url_factory("x.xtags=y.xtags,a=this.data,b=Fn(7,1234,v[5])").as_deref(),
+        Some("((...args)=>Fn(7,1234,...args))")
+    );
+    assert!(tv_url_factory("b=Fn(7,1234,v[5])").is_none());
 }
 
 fn extract_solver_name(stmt: &Statement, source: &str) -> Option<String> {

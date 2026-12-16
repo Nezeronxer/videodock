@@ -243,6 +243,8 @@ impl std::fmt::Debug for ScopedCookie {
 
 #[derive(Clone, Default)]
 pub struct Auth {
+    #[cfg(target_os = "android")]
+    pub youtube_token: Option<String>,
     pub cookie_header: String,
 }
 

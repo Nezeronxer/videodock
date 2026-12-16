@@ -419,6 +419,8 @@ impl<T> DefaultOpt<T> {
 /// ```
 #[derive(Clone)]
 pub struct RustyPipeQuery {
+    #[cfg(target_os = "android")]
+    android_token: Option<String>,
     client: RustyPipe,
     opts: RustyPipeOpts,
 }
@@ -962,6 +964,8 @@ impl RustyPipe {
     #[must_use]
     pub fn query(&self) -> RustyPipeQuery {
         RustyPipeQuery {
+            #[cfg(target_os = "android")]
+            android_token: None,
             client: self.clone(),
             opts: self.inner.default_opts.clone(),
         }
@@ -2050,6 +2054,10 @@ impl RustyPipeQuery {
                 }
                 cookie = Some(auth_cookie.cookie);
             } else if ctype == ClientType::Tv {
+                #[cfg(target_os = "android")]
+                if let (Some(token), "player") = (&self.android_token, endpoint) {
+                    return Ok(r.header(header::AUTHORIZATION, format!("Bearer {token}")));
+                }
                 let access_token = self.client.user_auth_access_token().await?;
                 r = r.header(header::AUTHORIZATION, format!("Bearer {}", access_token));
             }

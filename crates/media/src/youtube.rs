@@ -99,11 +99,13 @@ impl YouTube {
     }
 
     #[cfg(target_os = "android")]
-    pub async fn alternate_video(&self, video_id: &str, source: &str) -> Result<Media> {
-        let auth = Auth::default();
-        let client = self.client(&auth).await?;
-        let query = query(&client, &auth, source);
-        let player = query.player_from_client(video_id, ClientType::IosProducer).await.map_err(pipe_error)?;
+    pub async fn alternate_video(&self, video_id: &str, source: &str, auth: &Auth) -> Result<Media> {
+        let client = self.client(auth).await?;
+        let query = query(&client, auth, source);
+        let player = match &auth.youtube_token {
+            Some(token) => query.android_player(video_id, token).await,
+            None => query.player_from_client(video_id, ClientType::IosProducer).await,
+        }.map_err(pipe_error)?;
         map_player(player, &query)
     }
 
@@ -119,7 +121,25 @@ impl YouTube {
         match target {
             UrlTarget::Video { id, .. } => {
                 #[cfg(target_os = "android")]
-                let player = query.player_from_clients(&id, &[ClientType::VisionOs, ClientType::IosProducer, ClientType::Ios]).await.map_err(pipe_error)?;
+                let player = {
+                    let fetch = || async {
+                        let public = query.player_from_clients(&id, &[
+                            ClientType::VisionOs, ClientType::IosProducer, ClientType::Ios,
+                        ]).await;
+                        match (public, &auth.youtube_token) {
+                            (Err(PipeError::Extraction(ExtractionError::Unavailable { .. })), Some(token)) =>
+                                query.android_player(&id, token).await,
+                            (result, _) => result,
+                        }
+                    };
+                    match fetch().await {
+                        Err(PipeError::Http(_)) => {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            fetch().await
+                        }
+                        result => result,
+                    }.map_err(pipe_error)?
+                };
                 #[cfg(not(target_os = "android"))]
                 let player = query.player(&id).await.map_err(pipe_error)?;
                 map_player(player, &query)
@@ -527,12 +547,12 @@ mod input_links {
 fn mobile_unavailable(reason: rustypipe::error::UnavailabilityReason) -> &'static str {
     use rustypipe::error::UnavailabilityReason::*;
     match reason {
-        IpBan | LoginRequired => "YouTube требует входа в аккаунт для скачивания этого видео. В VideoDock для Android вход пока недоступен.",
-        Captcha => "YouTube просит подтвердить, что вы не робот. Может потребоваться вход в аккаунт. В VideoDock для Android вход пока недоступен.",
+        IpBan | LoginRequired => "YouTube требует входа в аккаунт для скачивания этого видео. Проверьте аккаунт в настройках VideoDock → Google.",
+        Captcha => "YouTube просит подтвердить, что вы не робот. Может потребоваться вход в аккаунт. Проверьте аккаунт в настройках VideoDock → Google.",
         VpnBan => "YouTube отклонил это VPN-подключение.",
         Geoblocked => "YouTube: видео недоступно в этом регионе.",
-        AgeRestricted => "YouTube требует подтверждения возраста. В VideoDock для Android вход пока недоступен.",
-        Private => "YouTube: закрытое видео. Нужен аккаунт с доступом к нему. В VideoDock для Android вход пока недоступен.",
+        AgeRestricted => "YouTube требует подтверждения возраста. Проверьте аккаунт в настройках VideoDock → Google.",
+        Private => "YouTube: закрытое видео. Нужен аккаунт с доступом к нему. Проверьте аккаунт в настройках VideoDock → Google.",
         Paid | Premium | MembersOnly => "YouTube: у видео ограниченный доступ.",
         OfflineLivestream => "YouTube: трансляция сейчас не идёт.",
         UnsupportedClient => "YouTube не поддерживает эту версию клиента.",
@@ -541,14 +561,26 @@ fn mobile_unavailable(reason: rustypipe::error::UnavailabilityReason) -> &'stati
     }
 }
 
+#[cfg(any(test, target_os = "android"))]
+fn mobile_player_error(reason: rustypipe::error::UnavailabilityReason, message: &str) -> &'static str {
+    if message.starts_with("The page needs to be reloaded") {
+        "YouTube просит перезапустить плеер и не выдаёт видео. Повторите позже."
+    } else {
+        mobile_unavailable(reason)
+    }
+}
+
 fn pipe_error(error: PipeError) -> anyhow::Error {
     let message = match error {
         #[cfg(target_os = "android")]
-        PipeError::Auth(_) => mobile_unavailable(rustypipe::error::UnavailabilityReason::LoginRequired),
+        PipeError::Auth(_) | PipeError::HttpStatus(401, _) => mobile_unavailable(rustypipe::error::UnavailabilityReason::LoginRequired),
         #[cfg(not(target_os = "android"))]
         PipeError::Auth(_) => "YouTube: обновите вход в аккаунт",
         #[cfg(target_os = "android")]
-        PipeError::HttpStatus(403, _) => "YouTube отклонил запрос (HTTP 403). Повторите позже.",
+        PipeError::HttpStatus(403, detail) if detail.contains("insufficient authentication scopes") =>
+            "YouTube: недостаточно прав для получения видео. Проверьте аккаунт в настройках VideoDock → Google.",
+        #[cfg(target_os = "android")]
+        PipeError::HttpStatus(403, _) => "YouTube отклонил запрос видео (HTTP 403).",
         #[cfg(not(target_os = "android"))]
         PipeError::HttpStatus(403, _) => {
             "YouTube отклонил запрос. Повторите загрузку. Если видео открывается только через VPN или прокси, выберите это подключение в настройках VideoDock."
@@ -561,7 +593,7 @@ fn pipe_error(error: PipeError) -> anyhow::Error {
             "Не удалось пройти проверку YouTube. Повторите загрузку. Если ошибка повторяется, проверьте подключение и обновления VideoDock."
         }
         #[cfg(target_os = "android")]
-        PipeError::Extraction(ExtractionError::Unavailable { reason, .. }) => mobile_unavailable(reason),
+        PipeError::Extraction(ExtractionError::Unavailable { reason, msg }) => mobile_player_error(reason, &msg),
         #[cfg(not(target_os = "android"))]
         PipeError::Extraction(ExtractionError::Unavailable { .. }) => {
             "YouTube не разрешил воспроизведение. Проверьте видео во встроенном браузере; для закрытого видео войдите в аккаунт YouTube в настройках."
@@ -570,6 +602,11 @@ fn pipe_error(error: PipeError) -> anyhow::Error {
         PipeError::Extraction(_) => {
             "YouTube изменил ответ; список или форматы не удалось получить полностью"
         }
+        #[cfg(target_os = "android")]
+        PipeError::HttpStatus(_, _) => "YouTube отклонил запрос. Проверьте доступ к видео.",
+        #[cfg(target_os = "android")]
+        PipeError::Http(_) => "Не удалось подключиться к YouTube. Проверьте сеть.",
+        #[cfg(not(target_os = "android"))]
         PipeError::Http(_) | PipeError::HttpStatus(_, _) => {
             "Не удалось выполнить запрос к YouTube; проверьте сеть и прокси"
         }
@@ -822,10 +859,12 @@ mod tests {
         assert!(!is_youtube_host("notyoutube.com"));
         assert!(is_youtube_host("music.youtube.com"));
         use rustypipe::error::UnavailabilityReason;
-        for reason in [UnavailabilityReason::IpBan, UnavailabilityReason::LoginRequired, UnavailabilityReason::Captcha] {
+        for reason in [UnavailabilityReason::IpBan, UnavailabilityReason::LoginRequired, UnavailabilityReason::Captcha, UnavailabilityReason::Private, UnavailabilityReason::AgeRestricted] {
             let message = mobile_unavailable(reason);
-            assert!(message.contains("аккаунт") && message.ends_with("В VideoDock для Android вход пока недоступен."));
+            assert!(message.contains("аккаунт") && message.ends_with("Проверьте аккаунт в настройках VideoDock → Google."));
         }
+        let reload = mobile_player_error(UnavailabilityReason::Unplayable, "The page needs to be reloaded. secret");
+        assert!(reload.contains("перезапустить") && !reload.contains("secret"));
         assert!(!mobile_unavailable(UnavailabilityReason::Geoblocked).contains("аккаунт"));
         assert!(mobile_unavailable(UnavailabilityReason::Private).contains("закрытое"));
         let error = pipe_error(PipeError::Http("secret-cookie-and-signed-url".into())).to_string();

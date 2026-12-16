@@ -260,6 +260,14 @@ impl RustyPipeQuery {
         .await
     }
 
+    /// Request only this player with a short-lived token supplied by Android.
+    #[cfg(target_os = "android")]
+    pub async fn android_player(&self, id: &str, token: &str) -> Result<VideoPlayer, Error> {
+        let mut query = self.clone().authenticated();
+        query.android_token = Some(token.to_owned());
+        query.player_from_client(id, ClientType::Tv).await
+    }
+
     /// Get the default order of client types when fetching player data
     ///
     /// The order may change in the future in case YouTube applies changes to their
@@ -434,7 +442,7 @@ fn map_player_fields(
         }
     };
 
-    let streaming_data =
+    let mut streaming_data =
         fields
             .streaming_data
             .ok_or(ExtractionError::InvalidData(Cow::Borrowed(
@@ -452,20 +460,18 @@ fn map_player_fields(
             video_details.video_id, ctx.id
         )));
     }
-    // Sometimes YouTube Desktop does not output any URLs for adaptive streams.
-    // Since this is currently rare, it is best to retry the request in this case.
-    if !is_live
-        && !streaming_data.adaptive_formats.c.is_empty()
-        && streaming_data
-            .adaptive_formats
-            .c
-            .iter()
-            .all(|f| f.url.is_none() && f.signature_cipher.is_none())
+    // TVHTML5 may supply a playable combined MP4 plus SABR-only track metadata.
+    if !is_live && !streaming_data.adaptive_formats.c.is_empty()
+        && streaming_data.adaptive_formats.c.iter().all(|f| f.url.is_none() && f.signature_cipher.is_none())
     {
-        return Err(ExtractionError::Unavailable {
-            reason: UnavailabilityReason::TryAgain,
-            msg: "no adaptive stream URLs".to_owned(),
-        });
+        if streaming_data.formats.c.iter().any(|f| f.url.is_some() || f.signature_cipher.is_some()) {
+            streaming_data.adaptive_formats.c.clear();
+        } else {
+            return Err(ExtractionError::Unavailable {
+                reason: UnavailabilityReason::TryAgain,
+                msg: "no adaptive stream URLs".to_owned(),
+            });
+        }
     }
 
     let video_info = VideoPlayerDetails {
@@ -1049,6 +1055,25 @@ mod tests {
 
     use super::*;
     use crate::{deobfuscate::DeobfData, param::Language, util::tests::TESTFILES};
+
+    #[test]
+    fn combined_mp4_survives_sabr_only_adaptive_tracks() {
+        let raw = serde_json::json!({
+            "playabilityStatus":{"status":"OK"},
+            "videoDetails":{"videoId":"jNQXAC9IVRw","lengthSeconds":"19","channelId":"fixture","isLiveContent":false},
+            "streamingData":{"expiresInSeconds":"3600","formats":[{
+                "itag":18,"url":"https://media.example/fixture.mp4","mimeType":"video/mp4; codecs=\"avc1.4d401f, mp4a.40.2\"",
+                "audioQuality":"AUDIO_QUALITY_MEDIUM","audioSampleRate":"44100","bitrate":128000,"width":320,"height":240,"fps":30,"quality":"small","qualityLabel":"240p"
+            }],"adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4","bitrate":64000}]}
+        });
+        let result = PlayerJson::map_json_response(&JsonDoc::new(raw.to_string()), &MapRespCtx {
+            id: "jNQXAC9IVRw", lang: Language::En, utc_offset: UtcOffset::UTC,
+            deobf: None, visitor_data: None, client_type: ClientType::Tv, artist: None,
+            authenticated: true, session_po_token: None,
+        }).unwrap();
+        assert!(result.warnings.is_empty());
+        assert_eq!(result.c.video_streams[0].itag, 18);
+    }
 
     #[test]
     fn projection_metadata_survives_response_deserialization_and_stream_mapping() {

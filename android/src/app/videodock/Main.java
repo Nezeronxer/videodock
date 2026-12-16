@@ -4,6 +4,7 @@ import static android.view.ViewGroup.LayoutParams.*;
 import static app.videodock.Downloads.*;
 
 import android.app.*;
+import android.accounts.*;
 import android.content.*;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
@@ -367,15 +368,51 @@ public class Main extends Activity {
                 scroll.post(() -> scroll.scrollTo(Math.max(0, chip.getLeft() - px(40)), 0));
         }
     }
+    private static final int GOOGLE = 41;
+    private LinearLayout settingsPage;
+
+    private void chooseGoogle() {
+        try {
+            startActivityForResult(AccountManager.newChooseAccountIntent(null, null,
+                new String[]{Google.TYPE}, "VideoDock · YouTube", null, null, null), GOOGLE);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "Выбор аккаунта Google недоступен", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != GOOGLE || result != RESULT_OK || data == null) return;
+        String name = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
+        if (name == null || !Google.TYPE.equals(data.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE))) return;
+        AccountManager.get(this).getAuthToken(new Account(name, Google.TYPE), Google.SCOPE, null, this, future -> {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                String token = future.getResult().getString(AccountManager.KEY_AUTHTOKEN);
+                if (token == null || token.isEmpty()) throw new IOException();
+                prefs.edit().putString(Google.KEY, name).apply();
+                if (settingsPage != null) populate(settingsPage);
+                Toast.makeText(this, "Google подключён. Повторите загрузку.", Toast.LENGTH_LONG).show();
+            } catch (OperationCanceledException ignored) {
+            } catch (Exception e) {
+                new AlertDialog.Builder(this).setTitle("Вход в Google")
+                    .setMessage("Не удалось получить доступ к YouTube. Проверьте подключение и разрешение для VideoDock в Google.")
+                    .setPositiveButton("ОК", null).show();
+            }
+        }, null);
+    }
+
     void settings() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = panel(false);
         page.setPadding(px(20), 0, px(20), px(20));
         scroll.addView(page);
+        settingsPage = page;
         populate(page);
         new AlertDialog.Builder(this)
             .setTitle("Настройки")
             .setView(scroll)
+            .setOnDismissListener(dialog -> settingsPage = null)
             .setPositiveButton("Готово", null)
             .show();
     }
@@ -384,6 +421,14 @@ public class Main extends Activity {
         prefs.edit().putInt("f", f).putInt("q", q).putInt("s", s).apply();
         if (promptDialog != null && promptDialog.isShowing())
             promptDialog.getButton(-3).setText(formats[f] + (f < 2 ? " · " + qualities[q] : ""));
+        String account = prefs.getString(Google.KEY, null);
+        page.addView(button(account == null ? "Войти через Google для YouTube" : "Google · " + account,
+            v -> chooseGoogle()));
+        if (account != null)
+            page.addView(button("Выйти из VideoDock", v -> {
+                prefs.edit().remove(Google.KEY).apply();
+                populate(page);
+            }));
         choices(page, "Формат", formats, f, i -> {
             f = i;
             populate(page);

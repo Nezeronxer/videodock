@@ -516,9 +516,11 @@ async fn get_player_js_url(http: &Client) -> Result<String, Error> {
         .captures(&text)
         .ok_or(DeobfError::Extraction("player hash"))?[1];
 
-    Ok(format!(
-        "https://www.youtube.com/s/player/{player_hash}/player_ias.vflset/en_US/base.js"
-    ))
+    #[cfg(target_os = "android")]
+    let script = "tv-player-ias-tcl.vflset/tv-player-ias-tcl.js";
+    #[cfg(not(target_os = "android"))]
+    let script = "player_ias.vflset/en_US/base.js";
+    Ok(format!("https://www.youtube.com/s/player/{player_hash}/{script}"))
 }
 
 async fn get_response(http: &Client, url: &str) -> Result<String, Error> {

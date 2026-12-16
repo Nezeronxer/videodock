@@ -26,7 +26,14 @@ async fn run() -> Result<()> {
         stop.cancel();
     });
     let catalog = Catalog::new(None)?;
-    let auth = Auth::default();
+    let youtube = videodock_media::youtube::is_youtube_host(source.host_str().unwrap_or_default());
+    let mut auth = Auth::default();
+    if youtube {
+        if let Some(token) = args["youtubeToken"].as_str() {
+            ensure!(!token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()), "Некорректный ответ Google");
+            auth.youtube_token = Some(token.to_owned());
+        }
+    }
     let media = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
         value = catalog.inspect(url, &auth) => value?,
@@ -58,7 +65,6 @@ async fn run() -> Result<()> {
         tags: true,
         skip_duplicates: false,
     };
-    let youtube = videodock_media::youtube::is_youtube_host(source.host_str().unwrap_or_default());
     let id = media.id.clone();
     let download = |media, dir: &str| {
         pipeline::run(
@@ -86,7 +92,7 @@ async fn run() -> Result<()> {
             let adapter = videodock_media::youtube::YouTube::new(None).await?;
             let fresh = tokio::select! {
                 _ = cancel.cancelled() => return Ok(()),
-                value = adapter.alternate_video(&id, url) => value?,
+                value = adapter.alternate_video(&id, url, &auth) => value?,
             };
             ensure!(fresh.id == id, "YouTube вернул другое видео");
             download(fresh, "alternate").await?
