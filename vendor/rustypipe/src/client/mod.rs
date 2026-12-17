@@ -226,6 +226,7 @@ const DISABLE_PRETTY_PRINT_PARAMETER: &str = "prettyPrint=false";
 const DESKTOP_CLIENT_VERSION: &str = "2.20241216.05.00";
 const DESKTOP_MUSIC_CLIENT_VERSION: &str = "1.20241216.01.00";
 const MOBILE_CLIENT_VERSION: &str = "2.20241217.07.00";
+const ADAPTIVE_TV_VERSION: &str = "5.20260707";
 const TV_CLIENT_VERSION: &str = "7.20241211.14.00";
 
 // Mobile app client
@@ -419,6 +420,7 @@ impl<T> DefaultOpt<T> {
 /// ```
 #[derive(Clone)]
 pub struct RustyPipeQuery {
+    adaptive_tv: bool,
     #[cfg(target_os = "android")]
     android_token: Option<String>,
     client: RustyPipe,
@@ -964,6 +966,7 @@ impl RustyPipe {
     #[must_use]
     pub fn query(&self) -> RustyPipeQuery {
         RustyPipeQuery {
+            adaptive_tv: false,
             #[cfg(target_os = "android")]
             android_token: None,
             client: self.clone(),
@@ -1602,6 +1605,12 @@ impl RustyPipe {
 }
 
 impl RustyPipeQuery {
+    /// Select the TV player profile with separate audio and video tracks.
+    pub fn adaptive_tv(mut self) -> Self {
+        self.adaptive_tv = true;
+        self
+    }
+
     /// Set the language parameter used when accessing the YouTube API
     ///
     /// This will change multilanguage video titles, descriptions and textual dates
@@ -1708,6 +1717,7 @@ impl RustyPipeQuery {
                 Cow::Borrowed(&self.client.inner.user_agent)
             }
             ClientType::Mobile => MOBILE_UA.into(),
+            ClientType::Tv if self.adaptive_tv => "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1".into(),
             ClientType::Tv => TV_UA.into(),
             ClientType::Android => format!(
                 "com.google.android.youtube/{} (Linux; U; Android {}) gzip",
@@ -1854,6 +1864,20 @@ impl RustyPipeQuery {
                 }),
                 "user": ytbody!({
                     "lockedSafetyMode": false,
+                }),
+            }),
+            ClientType::Tv if self.adaptive_tv => ytbody!({
+                "client": ytbody!({
+                    "clientName": "TVHTML5",
+                    "clientVersion": ADAPTIVE_TV_VERSION,
+                    "deviceMake": "Samsung",
+                    "deviceModel": "UKS9800",
+                    "userAgent": self.user_agent(ctype).into_owned(),
+                    "osName": "Tizen",
+                    "osVersion": "2.4.0",
+                    "visitorData": visitor_data,
+                    "hl": hl,
+                    "gl": gl,
                 }),
             }),
             ClientType::Tv => ytbody!({
@@ -2005,7 +2029,7 @@ impl RustyPipeQuery {
                 .header("X-YouTube-Client-Name", "7")
                 .header(
                     "X-YouTube-Client-Version",
-                    self.client.get_client_version(ctype).await.into_owned(),
+                    if self.adaptive_tv { ADAPTIVE_TV_VERSION.to_owned() } else { self.client.get_client_version(ctype).await.into_owned() },
                 ),
             ClientType::Android => self
                 .client

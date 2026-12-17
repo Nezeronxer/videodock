@@ -55,7 +55,7 @@ public class CatalogTest extends Instrumentation {
                                   .put("selection",
                                       new JSONObject()
                                           .put("media_type", row[1].equals("mp4") ? "video" : "audio")
-                                          .put("quality", youtube ? 1080 : 720)
+                                          .put("quality", youtube ? 0 : 720)
                                           .put("container", row[1]));
             String request = app.videodock.Google.request(getTargetContext(), spec.toString());
             child.getOutputStream().write((request + "\n").getBytes("UTF-8"));
@@ -87,7 +87,9 @@ public class CatalogTest extends Instrumentation {
                             && (!row[1].equals("mp4") || tracks.contains("video"));
                         if (row.length > 3)
                             ok &= Math.abs(duration - Double.parseDouble(row[3])) <= 3;
-                        status = (ok ? "PASS " : "PARTIAL ") + size + " " + duration + " " + tracks;
+                        if (row.length > 4)
+                            ok &= row[4].equals(result.optString("resolution"));
+                        status = (ok ? "PASS " : "PARTIAL ") + size + " " + duration + " " + tracks + " " + result.optString("resolution");
                     }
                 }
                 if (child.waitFor() != 0 && !status.startsWith("FAIL"))

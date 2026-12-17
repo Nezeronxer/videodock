@@ -46,9 +46,10 @@ public class Updates extends JobService {
         visible = a;
         schedule(a, enabled(a));
         if (prefs(a).getBoolean("permission", false)) {
-            prefs(a).edit().remove("permission").apply();
+            String version = prefs(a).getString("approved", null);
+            prefs(a).edit().remove("permission").remove("approved").apply();
             if (a.getPackageManager().canRequestPackageInstalls())
-                check(a, true, null);
+                check(a, true, null, version);
             return;
         }
         long elapsed = System.currentTimeMillis() - prefs(a).getLong("checked", 0);
@@ -65,6 +66,9 @@ public class Updates extends JobService {
         return false;
     }
     static void check(Context context, boolean manual, Runnable done) {
+        check(context, manual, done, null);
+    }
+    private static void check(Context context, boolean manual, Runnable done, String approved) {
         Context c = context.getApplicationContext();
         if (!busy.compareAndSet(false, true)) {
             if (manual)
@@ -79,7 +83,7 @@ public class Updates extends JobService {
             try {
                 if (!manual && !enabled(c))
                     return;
-                String status = fetch(c, manual);
+                String status = fetch(c, manual, approved);
                 if (manual && status != null)
                     message(c, status);
             } catch (Exception e) {
@@ -95,7 +99,7 @@ public class Updates extends JobService {
     static void message(Context c, String s) {
         UI.post(() -> Toast.makeText(c, s, Toast.LENGTH_LONG).show());
     }
-    private static String fetch(Context c, boolean manual) throws Exception {
+    private static String fetch(Context c, boolean manual, String approved) throws Exception {
         PackageManager pm = c.getPackageManager();
         PackageInfo installed =
             pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
@@ -136,21 +140,29 @@ public class Updates extends JobService {
             return "Установлена актуальная версия";
         }
         String version = selected.substring(9);
-        if (!manual) {
+        if (!version.equals(approved)) {
             UI.post(() -> {
-                if (visible == null || !enabled(c))
+                if (visible == null || (!manual && !enabled(c)))
                     return;
                 long now = System.currentTimeMillis();
                 long elapsed = now - prefs(c).getLong("shownAt", 0);
                 prefs(c).edit().putLong("checked", now).apply();
-                if (version.equals(prefs(c).getString("shown", "")) && elapsed >= 0 && elapsed < 86400000L)
+                if (!manual && (version.equals(prefs(c).getString("skipped", ""))
+                    || (version.equals(prefs(c).getString("shown", "")) && elapsed >= 0 && elapsed < 86400000L)))
                     return;
                 prefs(c).edit().putString("shown", version).putLong("shownAt", now).apply();
                 new AlertDialog.Builder(visible)
                     .setTitle("Доступна новая версия VideoDock " + version)
-                    .setMessage("Скачать и установить обновление?")
-                    .setNegativeButton("Напомнить позже", null)
-                    .setPositiveButton("Установить", (d, i) -> check(c, true, null))
+                    .setItems(new String[]{"Установить обновление", "Напомнить позже", "Пропустить эту версию"},
+                        (dialog, choice) -> {
+                            if (choice == 2) {
+                                prefs(c).edit().putString("skipped", version).apply();
+                                return;
+                            }
+                            prefs(c).edit().remove("skipped").apply();
+                            if (choice == 0)
+                                check(c, true, null, version);
+                        })
                     .show();
             });
             return null;
@@ -168,7 +180,7 @@ public class Updates extends JobService {
                         (d, i) -> {
                             if (visible == null)
                                 return;
-                            prefs(c).edit().putBoolean("permission", true).apply();
+                            prefs(c).edit().putBoolean("permission", true).putString("approved", version).apply();
                             try {
                                 visible.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                     Uri.parse("package:" + c.getPackageName())));

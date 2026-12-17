@@ -121,6 +121,15 @@ impl YouTube {
         match target {
             UrlTarget::Video { id, .. } => {
                 #[cfg(target_os = "android")]
+                if let Some(token) = &auth.youtube_token {
+                    let tv = query.clone().adaptive_tv();
+                    if let Ok(player) = tv.android_player(&id, token).await {
+                        if !player.video_only_streams.is_empty() && !player.audio_streams.is_empty() {
+                            return map_player(player, &tv);
+                        }
+                    }
+                }
+                #[cfg(target_os = "android")]
                 let player = {
                     let fetch = || async {
                         let public = query.player_from_clients(&id, &[

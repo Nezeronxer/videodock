@@ -126,7 +126,7 @@ public class Main extends Activity {
         Downloads.load(this);
         prefs = getSharedPreferences("dock", 0);
         f = prefs.getInt("f", 0);
-        q = prefs.getInt("q", 3);
+        q = prefs.getInt("q", 0);
         s = prefs.getInt("s", 0);
         sort = prefs.getInt("sort", 0);
         LinearLayout root = panel(false);

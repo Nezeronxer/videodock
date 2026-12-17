@@ -101,7 +101,7 @@ async fn run() -> Result<()> {
     };
     println!(
         "{}",
-        json!({"file":out.path,"size":out.size,"duration":out.info["format"]["duration"], "tracks":out.info["streams"].as_array().into_iter().flatten().filter_map(|s|s["codec_type"].as_str()).collect::<Vec<_>>()})
+        json!({"resolution":out.info["streams"].as_array().into_iter().flatten().find(|s|s["codec_type"]=="video").map(|s|format!("{}x{}",s["width"],s["height"])), "file":out.path,"size":out.size,"duration":out.info["format"]["duration"], "tracks":out.info["streams"].as_array().into_iter().flatten().filter_map(|s|s["codec_type"].as_str()).collect::<Vec<_>>()})
     );
     Ok(())
 }
