@@ -1618,8 +1618,8 @@ Independent implementation.</source>
         <translation>Скачиваем обновление. Можно продолжать работу.</translation>
     </message>
     <message>
-        <source>The update is ready. It will install when you quit VideoDock.</source>
-        <translation>Мы скачали и проверили обновление. Для установки закройте VideoDock.</translation>
+        <source>The update is ready. Install now or get a reminder tomorrow.</source>
+        <translation>Обновление готово. Установить его сейчас или напомнить завтра?</translation>
     </message>
     <message>
         <source>Download the new version from the VideoDock releases page.</source>
@@ -1634,8 +1634,12 @@ Independent implementation.</source>
         <translation>Напомнить позже</translation>
     </message>
     <message>
-        <source>Install now</source>
-        <translation>Установить</translation>
+        <source>Install update</source>
+        <translation>Установить обновление</translation>
+    </message>
+    <message>
+        <source>Skip this version</source>
+        <translation>Пропустить эту версию</translation>
     </message>
     <message>
         <source>Download</source>

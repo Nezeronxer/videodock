@@ -30,6 +30,9 @@ pub(super) fn check(inner: &Arc<Inner>, manual: bool) -> Result<()> {
             let client = queue::catalog(&inner)?.client();
             let Some(update) = crate::updater::check(&client).await? else { return Ok(None) };
             let mut value = serde_json::to_value(&update)?;
+            if !manual && hidden(&lock(&inner.state), &value["version"], now()) {
+                return Ok(None);
+            }
             if crate::updater::rejected(&inner.directory, &update)? {
                 value["status"] = json!("rejected");
                 return Ok(Some(value));
@@ -51,6 +54,9 @@ pub(super) fn check(inner: &Arc<Inner>, manual: bool) -> Result<()> {
                     if value["status"] == "rejected" {
                         state["notice"] = json!("Этот пакет обновления не запустился и был отменён. VideoDock дождётся исправленного пакета.");
                     }
+                    if manual && previous["version"] != value["version"] {
+                        state["_update_manual"] = value["version"].clone();
+                    }
                     state["update"] = value;
                     Ok(())
                 });
@@ -61,4 +67,48 @@ pub(super) fn check(inner: &Arc<Inner>, manual: bool) -> Result<()> {
         }
     });
     Ok(())
+}
+
+pub(super) fn hidden(state: &Value, version: &Value, time: u64) -> bool {
+    version.is_string() && state["_update_manual"] != *version
+        && (state["_skip_update"] == *version
+            || (state["_later_update"] == *version && state["_remind_at"].as_u64().unwrap_or(0) > time))
+}
+
+pub(super) fn decide(inner: &Inner, action: &Value) -> Result<()> {
+    change(inner, |state| {
+        let version = &action["version"];
+        ensure!(version.is_string() && state["update"]["version"] == *version,
+                "Версия обновления изменилась. Повторите проверку.");
+        state["_update_manual"] = Value::Null;
+        state["_install_requested"] = Value::Null;
+        match action["command"].as_str() {
+            Some("update_install") => {
+                ensure!(state["update"]["status"] == "ready" && state["settings"]["autoUpdate"] == true
+                    && state["capabilities"]["auto_update"] == true, "Обновление ещё не готово");
+                state["_install_requested"] = version.clone();
+            }
+            Some("update_skip") => state["_skip_update"] = version.clone(),
+            Some("update_later") => {
+                state["_skip_update"] = Value::Null;
+                state["_later_update"] = version.clone();
+                state["_remind_at"] = json!(now() + 86400);
+            }
+            _ => anyhow::bail!("Неизвестное действие обновления"),
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn choices_match_only_the_announced_release() {
+    let version = json!("1.2.3");
+    let mut state = json!({"_later_update":version,"_remind_at":100});
+    assert!(hidden(&state,&version,99));
+    assert!(!hidden(&state,&version,100));
+    state["_skip_update"] = version.clone();
+    assert!(hidden(&state,&version,120));
+    assert!(!hidden(&state,&json!("1.2.4"),120));
+    state["_update_manual"] = version.clone();
+    assert!(!hidden(&state,&version,120));
 }

@@ -60,6 +60,16 @@ fn cached_update_survives_startup_and_failed_network_check() {
     drop(engine);
     let reopened = Engine::new(data.path().to_owned()).unwrap();
     assert_eq!(reopened.snapshot()["update"], update);
+    assert!(reopened.dispatch(json!({"action":"app","command":"update_skip","version":"998.0.0"})).is_err());
+    drop(reopened);
+    for choice in ["update_later", "update_skip"] {
+        let engine = Engine::new(data.path().to_owned()).unwrap();
+        engine.dispatch(json!({"action":"app","command":choice,"version":"999.0.0"})).unwrap();
+        assert!(engine.snapshot()["update"].is_null());
+        drop(engine);
+        let restored = Engine::new(data.path().to_owned()).unwrap();
+        assert!(restored.snapshot()["update"].is_null());
+    }
 }
 
 #[cfg(windows)]
@@ -201,7 +211,7 @@ fn theme_is_validated_and_survives_restart() {
                 .is_err()
         );
         assert_eq!(engine.snapshot()["settings"]["theme"], "dark");
-        assert_eq!(engine.snapshot()["settings"]["quality"], 1080);
+        assert_eq!(engine.snapshot()["settings"]["quality"], 0);
     }
     engine
         .dispatch(json!({"action":"settings","values":{"theme":"light"}}))

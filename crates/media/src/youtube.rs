@@ -124,6 +124,14 @@ impl YouTube {
             .map_err(pipe_error)?;
         match target {
             UrlTarget::Video { id, .. } => {
+                if has_account_cookie(auth) {
+                    let tv = query.clone().adaptive_tv();
+                    if let Ok(player) = tv.player_from_client(&id, ClientType::Tv).await
+                        && !player.video_only_streams.is_empty() && !player.audio_streams.is_empty()
+                    {
+                        return map_player(player, &tv);
+                    }
+                }
                 let player = match query.player(&id).await {
                     // Some web responses contain metadata but no downloadable stream URLs.
                     Err(error) if has_account_cookie(auth) && retry_public_player(&error) => {

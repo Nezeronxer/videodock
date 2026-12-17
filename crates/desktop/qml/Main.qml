@@ -50,6 +50,7 @@ ApplicationWindow {
     property string lastNotification: ""
     property bool quitConfirmed: false
     property bool explicitQuit: false
+    property string installVersion: ""
     property bool introConsidered: false
     property bool geometryRestored: false
     property var selectedIds: []
@@ -345,6 +346,16 @@ ApplicationWindow {
         })) {
             close.accepted = false;
             quitDialog.open();
+        }
+        if (close.accepted && installVersion) {
+            const reply = send({action: "app", command: "update_install", version: installVersion});
+            installVersion = "";
+            if (reply.error) {
+                close.accepted = false;
+                explicitQuit = false;
+                quitConfirmed = false;
+                return;
+            }
         }
         if (close.accepted && geometryRestored)
             window.send({action: "settings", values: {windowWidth: Math.round(window.width), windowHeight: Math.round(window.height)}});
@@ -977,6 +988,12 @@ ApplicationWindow {
         modal: true
         width: 440
         standardButtons: Dialog.Yes | Dialog.No
+        onRejected: {
+            window.installVersion = "";
+            window.explicitQuit = false;
+            updateDialog.shownVersion = "";
+            updateDialog.sync();
+        }
         onAccepted: {
             window.quitConfirmed = true;
             window.close();

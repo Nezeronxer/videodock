@@ -13,6 +13,7 @@ AppDialog {
 
     function sync() {
         if (!release.version || !["ready", "available", "downloading"].includes(release.status)) {
+            shownVersion = "";
             if (visible)
                 close();
             return;
@@ -23,12 +24,18 @@ AppDialog {
         }
     }
 
+    function deferUpdate(command) {
+        if (!app.send({action: "app", command: command, version: release.version}).error)
+            close();
+    }
+
     objectName: "updateDialog"
     anchors.centerIn: parent
     modal: true
-    width: Math.min(460, parent.width - 24)
+    width: Math.min(630, parent.width - 24)
     padding: 24
     closePolicy: Popup.CloseOnEscape
+    onRejected: deferUpdate("update_later")
     enter: Transition {
         NumberAnimation { property: "scale"; from: 0.91; to: 1; duration: dialog.app.motionEnabled ? 115 : 0; easing.type: Easing.OutBack }
         NumberAnimation { property: "opacity"; from: 0; to: 1; duration: dialog.app.motionEnabled ? 55 : 0 }
@@ -65,11 +72,16 @@ AppDialog {
                 }
             }
             Item { Layout.fillWidth: true }
+            Button {
+                flat: true
+                text: qsTr("What’s new")
+                onClicked: Qt.openUrlExternally("https://github.com/Nezeronxer/videodock/releases/tag/v" + dialog.release.version)
+            }
             ToolButton {
                 icon.source: "icons/close.svg"
                 icon.color: dialog.app.theme.secondary
                 Accessible.name: qsTr("Close")
-                onClicked: dialog.close()
+                onClicked: dialog.deferUpdate("update_later")
             }
         }
         Label {
@@ -79,7 +91,7 @@ AppDialog {
             lineHeight: 1.2
             color: dialog.app.theme.text
             text: dialog.downloading ? qsTr("Downloading the update… You can keep working.")
-                : dialog.ready ? qsTr("The update is ready. It will install when you quit VideoDock.")
+                : dialog.ready ? qsTr("The update is ready. Install now or get a reminder tomorrow.")
                 : qsTr("Download the new version from the VideoDock releases page.")
         }
         ProgressBar {
@@ -91,19 +103,22 @@ AppDialog {
             Layout.fillWidth: true
             spacing: 10
             Button {
+                objectName: "skipVersion"
                 flat: true
-                text: qsTr("What’s new")
-                onClicked: Qt.openUrlExternally("https://github.com/Nezeronxer/videodock/releases/tag/v" + dialog.release.version)
+                text: qsTr("Skip this version")
+                onClicked: dialog.deferUpdate("update_skip")
             }
             Item { Layout.fillWidth: true }
             Button {
+                objectName: "remindLater"
                 text: qsTr("Remind me later")
-                onClicked: dialog.close()
+                onClicked: dialog.deferUpdate("update_later")
             }
             Button {
                 id: install
-                visible: !dialog.downloading
-                text: dialog.ready ? qsTr("Install now") : qsTr("Download")
+                objectName: "installUpdate"
+                enabled: !dialog.downloading
+                text: dialog.ready || dialog.downloading ? qsTr("Install update") : qsTr("Download")
                 palette.buttonText: "white"
                 palette.highlightedText: "white"
                 background: Rectangle {
@@ -113,9 +128,10 @@ AppDialog {
                 }
                 onClicked: {
                     dialog.close();
-                    if (dialog.ready)
+                    if (dialog.ready) {
+                        dialog.app.installVersion = dialog.release.version;
                         dialog.app.requestQuit();
-                    else
+                    } else
                         Qt.openUrlExternally("https://github.com/Nezeronxer/videodock/releases/tag/v" + dialog.release.version);
                 }
             }

@@ -156,6 +156,8 @@ impl Engine {
         if state["restore_youtube_login"] == true {
             secrets.restore_youtube(&canonical);
         }
+        state.as_object_mut().unwrap().remove("_install_requested");
+        state.as_object_mut().unwrap().remove("_update_manual");
         let retired_media_tools = retire_media_tools(&mut state);
         let mut settings = defaults();
         if let Some(saved) = state["settings"].as_object() {
@@ -270,6 +272,8 @@ impl Engine {
             if crate::updater::automatic_updates_supported()
                 && state["settings"]["autoUpdate"] == true
                 && state["update"]["status"] == "ready"
+                && state["_install_requested"].is_string()
+                && state["_install_requested"] == state["update"]["version"]
             {
                 let update: crate::updater::Update =
                     serde_json::from_value(state["update"].clone())?;
@@ -287,7 +291,12 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Value {
-        queue::public_state(&lock(&self.inner.state))
+        let state = lock(&self.inner.state);
+        let mut snapshot = queue::public_state(&state);
+        if updates::hidden(&state, &state["update"]["version"], now()) {
+            snapshot["update"] = Value::Null;
+        }
+        snapshot
     }
 
     pub fn dispatch(&self, action: Value) -> Result<Value> {
@@ -370,6 +379,8 @@ fn initial_state() -> Value {
 }
 fn persisted(state: &Value) -> Value {
     let mut state = state.clone();
+    state.as_object_mut().unwrap().remove("_install_requested");
+    state.as_object_mut().unwrap().remove("_update_manual");
     state["manual"] = Value::Null;
     state["account"] = json!({"logged_in":false,"user_name":"","avatar_url":""});
     if let Some(settings) = state["settings"].as_object_mut() {
@@ -477,7 +488,14 @@ fn app_action(inner: &Arc<Inner>, action: &Value) -> Result<Value> {
             std::fs::create_dir_all(&path)?;
             crate::platform::open_path(&path)?;
         }
-        "check_updates" => updates::check(inner, true)?,
+        "update_later" | "update_skip" | "update_install" => updates::decide(inner, action)?,
+        "check_updates" => {
+            change(inner, |state| {
+                state["_update_manual"] = state["update"]["version"].clone();
+                Ok(())
+            })?;
+            updates::check(inner, true)?;
+        }
         _ => anyhow::bail!("Неизвестное действие приложения"),
     }
     Ok(json!({}))

@@ -13,7 +13,12 @@ Page {
     property UiTheme theme: UiTheme {}
     property color green: theme.accent
     property bool motionEnabled: false
-    UpdateDialog { id: popup; app: ({state: host.snapshot, settings: host.settings, theme: host.theme, green: host.green, motionEnabled: false, palette: host.palette}) }
+    property string result: ""
+    function dispatch(request) {
+        result = request.command + ":" + request.version;
+        return {};
+    }
+    UpdateDialog { id: popup; app: ({send: host.dispatch, installVersion: "", requestQuit: function() {host.result = "install:" + this.installVersion;}, state: host.snapshot, settings: host.settings, theme: host.theme, green: host.green, motionEnabled: false, palette: host.palette}) }
 
     TestCase {
         name: "UpdateDialog"
@@ -22,6 +27,19 @@ Page {
         function publish(version, status) {
             host.snapshot = {update: {version, status}, capabilities: {auto_update: true}};
             popup.sync();
+        }
+
+        function test_choices() {
+            for (const [id, command] of [["skipVersion","update_skip"], ["remindLater","update_later"], ["installUpdate","install"]]) {
+                publish("1.4.0", "ready");
+                tryCompare(popup, "opened", true);
+                const button = findChild(popup.contentItem, id);
+                verify(button.visible && button.enabled);
+                mouseClick(button);
+                compare(host.result, command + ":1.4.0");
+                tryCompare(popup, "visible", false);
+                publish("1.4.0", "rejected");
+            }
         }
 
         function test_onePopupPerRelease() {
