@@ -220,10 +220,30 @@ async fn body(mut response: Response, maximum: usize) -> Result<Vec<u8>> {
     Ok(result)
 }
 pub async fn check(client: &Client) -> Result<Option<Update>> {
+    Ok(check_with_notes(client).await?.map(|(update, _)| update))
+}
+
+fn release_notes(text: &Value) -> String {
+    text.as_str().unwrap_or_default().lines()
+        .map(str::trim)
+        .take_while(|line| !matches!(*line, "## Установка" | "## Installation"))
+        .filter(|line| !line.starts_with("# VideoDock ") && !line.is_empty())
+        .map(|line| line.strip_prefix("## ").unwrap_or(line))
+        .collect::<Vec<_>>().join("\n").chars().take(12000).collect()
+}
+
+#[test]
+fn notes_exclude_package_links_and_the_release_title() {
+    let body = serde_json::json!("# VideoDock 1.2.3\r\n## YouTube\n- Better audio\n## Установка\n- Setup.exe");
+    assert_eq!(release_notes(&body), "YouTube\n- Better audio");
+    assert!(release_notes(&Value::Null).is_empty());
+}
+
+pub(crate) async fn check_with_notes(client: &Client) -> Result<Option<(Update, String)>> {
     match get(client, RELEASES).await {
         Ok(response) => {
             let data: Value = serde_json::from_slice(&body(response, 1024 * 1024).await?)?;
-            release(&data, env!("CARGO_PKG_VERSION"))
+            Ok(release(&data, env!("CARGO_PKG_VERSION"))?.map(|u| (u, release_notes(&data["body"]))))
         }
         Err(error) if error.downcast_ref::<reqwest::Error>().and_then(|error| error.status())
             .is_some_and(|status| status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS) =>
@@ -231,7 +251,7 @@ pub async fn check(client: &Client) -> Result<Option<Update>> {
         Err(error) => Err(error),
     }
 }
-async fn fallback_check(client: &Client, current: &str) -> Result<Option<Update>> {
+async fn fallback_check(client: &Client, current: &str) -> Result<Option<(Update, String)>> {
     let response = client.get("https://github.com/Nezeronxer/videodock/releases/latest")
         .header("User-Agent", concat!("VideoDock/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30)).send().await?;
@@ -245,7 +265,7 @@ async fn fallback_check(client: &Client, current: &str) -> Result<Option<Update>
     }
     let manifest_url = format!("https://github.com/Nezeronxer/videodock/releases/download/{tag}/build-manifest.json");
     let manifest: Value = serde_json::from_slice(&body(get(client, &manifest_url).await?, 1024 * 1024).await?)?;
-    manifest_release(&manifest, tag, current)
+    Ok(manifest_release(&manifest, tag, current)?.map(|u| (u, release_notes(&manifest["notes"]))))
 }
 fn fallback_tag(location: &str) -> Result<&str> {
     let tag = location.strip_prefix("https://github.com/Nezeronxer/videodock/releases/tag/")
@@ -531,7 +551,7 @@ mod tests {
         let client = Client::builder().no_proxy()
             .redirect(reqwest::redirect::Policy::none()).build().unwrap();
         let current = check(&client).await.unwrap();
-        let update = fallback_check(&client, "0.0.0").await.unwrap().unwrap();
+        let (update, _) = fallback_check(&client, "0.0.0").await.unwrap().unwrap();
         assert_eq!(current.is_some(), version(&update.version).unwrap() > version(env!("CARGO_PKG_VERSION")).unwrap());
         let directory = tempfile::tempdir().unwrap();
         let path = download(&client, &update, directory.path(), &CancellationToken::new()).await.unwrap();

@@ -28,8 +28,13 @@ pub(super) fn check(inner: &Arc<Inner>, manual: bool) -> Result<()> {
         let previous = lock(&inner.state)["update"].clone();
         let result = async {
             let client = queue::catalog(&inner)?.client();
-            let Some(update) = crate::updater::check(&client).await? else { return Ok(None) };
+            let Some((update, notes)) = crate::updater::check_with_notes(&client).await? else { return Ok(None) };
             let mut value = serde_json::to_value(&update)?;
+            if !notes.is_empty() {
+                value["notes"] = json!(notes);
+            } else if previous["version"] == value["version"] && previous["notes"].is_string() {
+                value["notes"] = previous["notes"].clone();
+            }
             if !manual && hidden(&lock(&inner.state), &value["version"], now()) {
                 return Ok(None);
             }

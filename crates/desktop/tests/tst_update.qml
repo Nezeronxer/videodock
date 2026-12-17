@@ -58,5 +58,24 @@ Page {
             publish("1.2.4", "rejected");
             tryCompare(popup, "visible", false);
         }
+
+        function test_releaseNotesToggle() {
+            const previousSnapshot = host.snapshot;
+            try {
+                host.snapshot = {update: {version: "1.5.0", status: "ready", notes: "Updated downloads"}, capabilities: {auto_update: true}};
+                popup.sync();
+                tryCompare(popup, "visible", true);
+                const whatsNew = findChild(popup.contentItem, "whatsNew");
+                const releaseNotes = findChild(popup.contentItem, "releaseNotes");
+                mouseClick(whatsNew);
+                verify(releaseNotes.visible);
+                compare(releaseNotes.text, "Updated downloads");
+                mouseClick(whatsNew);
+                verify(!releaseNotes.visible);
+            } finally {
+                host.snapshot = previousSnapshot;
+                popup.sync();
+            }
+        }
     }
 }

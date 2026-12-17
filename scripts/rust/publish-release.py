@@ -63,12 +63,12 @@ def succeeded(job, names):
 def require_macos_release_steps(jobs, version=None):
     steps = MACOS_RELEASE_STEPS
     label = 'notarized'
-    if version in ('0.2.5', '0.2.8', '0.2.9', '0.2.12', '0.2.14', '0.2.15', '0.2.16', '0.2.17'):
+    if version in ('0.2.5', '0.2.8', '0.2.9', '0.2.12', '0.2.14', '0.2.15', '0.2.16', '0.2.17', '0.2.18'):
         steps = ['Verify native macOS interface and real Engine in English and Russian',
                  'Import VideoDock signing identity', 'Build and verify application bundle',
                  'Verify project-signed macOS release ZIP', 'Verify native macOS automatic update and rollback',
                  'Upload verified macOS release ZIP']
-        if version in ('0.2.14', '0.2.15', '0.2.16', '0.2.17'):
+        if version in ('0.2.14', '0.2.15', '0.2.16', '0.2.17', '0.2.18'):
             steps = [step.replace('release ZIP', 'release DMG') for step in steps]
         label = 'project-signed'
     for arch in ('x64', 'arm64'):
@@ -335,7 +335,7 @@ def main():
         verified = producers['linux']['verification']
         require(packages[verified['package_name']]['sha256'] == verified['package_sha256'],
                 'Release Flatpak differs from the verified package')
-        manifest = {'version': version, 'source_sha': source, 'producers': producers, 'packages': packages}
+        manifest = {'version': version, 'notes': notes.read_text(encoding='utf-8'), 'source_sha': source, 'producers': producers, 'packages': packages}
         (output / 'build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         with (output / 'build-manifest.json').open('rb') as file:
             digest = hashlib.file_digest(file, 'sha256').hexdigest()

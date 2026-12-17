@@ -1606,6 +1606,14 @@ Independent implementation.</source>
 <context>
     <name>UpdateDialog</name>
     <message>
+        <source>Hide changes</source>
+        <translation>Скрыть изменения</translation>
+    </message>
+    <message>
+        <source>No description was provided for this release.</source>
+        <translation>Для этой версии нет описания изменений.</translation>
+    </message>
+    <message>
         <source>New version available</source>
         <translation>Доступна новая версия</translation>
     </message>

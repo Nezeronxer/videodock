@@ -27,6 +27,7 @@
   <file alias="account.svg">icons/account.svg</file>
   <file alias="language.svg">icons/language.svg</file>
   <file alias="appearance.svg">icons/appearance.svg</file>
+  <file alias="videodock.svg">../../../assets/videodock.svg</file>
   <file alias="update.svg">icons/update.svg</file>
   <file alias="power.svg">icons/power.svg</file>
   <file alias="service-youtube.svg">icons/service-youtube.svg</file>

@@ -12,6 +12,9 @@ on:
         description: Stable release tag (publish only)
         type: string
         default: v0.2.5
+      previous_publish:
+        description: Earlier publication run to finish before marking this release latest
+        type: string
       windows_run:
         description: Validated Windows artifact run (publish only)
         type: string
@@ -117,9 +120,13 @@ jobs:
           MACOS: ${{ inputs.macos_run }}
           VERIFY: ${{ inputs.linux_verification_run }}
           PLATFORM: ${{ inputs.platform }}
+          PREVIOUS: ${{ inputs.previous_publish }}
         run: |
           runs=("$LINUX")
-          if [[ "$PLATFORM" == publish ]]; then runs+=("$VERIFY" "$WINDOWS" "$MACOS"); fi
+          if [[ "$PLATFORM" == publish ]]; then
+            runs+=("$VERIFY" "$WINDOWS" "$MACOS")
+            if [[ -n "$PREVIOUS" ]]; then runs+=("$PREVIOUS"); fi
+          fi
           for id in "${runs[@]}"; do
             [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
             echo "Waiting for $id"
